@@ -1,35 +1,68 @@
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
-#[derive(Deserialize, Clone)]
-pub struct LayoutData {
-    pub name: String,
-    pub keys: String,
+#[derive(Deserialize)]
+struct LayoutData {
+    name: String,
+    keys: String,
 }
 
-pub struct Layout {
-    pub name: String,
-    pub keys: String,
-    // Maps a character to its physical index in the 94-key sequence
-    pub char_to_idx: HashMap<char, usize>,
+struct Layout {
+    keys: Vec<char>,
+    char_to_idx: HashMap<char, usize>,
 }
 
 pub struct LayoutRegistry {
-    pub layouts: HashMap<String, Layout>,
-    pub unique_chars: HashMap<String, HashSet<char>>,
+    layouts: HashMap<String, Layout>,
 }
 
 impl LayoutRegistry {
     pub fn load(active_names: &[String]) -> Self {
+        let mut registry = Self::builtins();
+        if let Some(dir) = crate::config::config_dir() {
+            registry.load_custom(&dir.join("layouts"));
+        }
+        registry
+            .layouts
+            .retain(|name, _| active_names.contains(name));
+        registry
+    }
+
+    fn load_custom(&mut self, dir: &Path) {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => {
+                eprintln!("{}: {err}", dir.display());
+                return;
+            }
+        };
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(err) => {
+                    eprintln!("{}: {err}", dir.display());
+                    continue;
+                }
+            };
+            if path.extension().is_some_and(|ext| ext == "toml") {
+                let result = fs::read_to_string(&path)
+                    .map_err(|err| err.to_string())
+                    .and_then(|content| self.parse_layout(&content));
+                if let Err(err) = result {
+                    eprintln!("skipping {}: {err}", path.display());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn builtins() -> Self {
         let mut registry = Self {
             layouts: HashMap::new(),
-            unique_chars: HashMap::new(),
         };
-
-        // Load built-in layouts from embedded files.
-        let builtins = vec![
+        for content in [
             include_str!("../layouts/en.toml"),
             include_str!("../layouts/ru.toml"),
             include_str!("../layouts/uk.toml"),
@@ -38,95 +71,48 @@ impl LayoutRegistry {
             include_str!("../layouts/kz.toml"),
             include_str!("../layouts/dvorak.toml"),
             include_str!("../layouts/colemak.toml"),
-        ];
-
-        for content in builtins {
-            if let Ok(data) = toml::from_str::<LayoutData>(content) {
-                registry.add_layout(data);
-            }
+        ] {
+            registry
+                .parse_layout(content)
+                .expect("invalid built-in layout");
         }
-
-        // Load custom layouts from config directory.
-        if let Some(custom_dir) = get_layouts_dir() {
-            if custom_dir.exists() {
-                if let Ok(entries) = fs::read_dir(custom_dir) {
-                    for entry in entries.flatten() {
-                        if entry.path().extension().and_then(|s| s.to_str()) == Some("toml") {
-                            if let Ok(content) = fs::read_to_string(entry.path()) {
-                                if let Ok(data) = toml::from_str::<LayoutData>(&content) {
-                                    registry.add_layout(data);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Calculate unique alphabetic characters for active layouts.
-        let active_layouts: Vec<&Layout> = active_names
-            .iter()
-            .filter_map(|name| registry.layouts.get(name))
-            .collect();
-
-        for (i, current) in active_layouts.iter().enumerate() {
-            let current_chars: HashSet<char> =
-                current.keys.chars().filter(|c| c.is_alphabetic()).collect();
-
-            let mut other_chars = HashSet::new();
-            for (j, other) in active_layouts.iter().enumerate() {
-                if i != j {
-                    other_chars.extend(other.keys.chars().filter(|c| c.is_alphabetic()));
-                }
-            }
-
-            let unique = current_chars
-                .into_iter()
-                .filter(|c| !other_chars.contains(c))
-                .collect();
-
-            registry.unique_chars.insert(current.name.clone(), unique);
-        }
-
         registry
     }
 
-    fn add_layout(&mut self, data: LayoutData) {
-        let name = data.name.clone();
+    fn parse_layout(&mut self, content: &str) -> Result<(), String> {
+        let data = toml::from_str(content).map_err(|err| err.to_string())?;
+        self.add_layout(data)
+    }
+
+    fn add_layout(&mut self, data: LayoutData) -> Result<(), String> {
+        let keys: Vec<char> = data.keys.chars().collect();
+        if data.name.trim().is_empty() {
+            return Err("empty layout name".into());
+        }
+        if keys.len() != 94 {
+            return Err(format!("expected 94 keys, found {}", keys.len()));
+        }
         let mut char_to_idx = HashMap::new();
-        for (idx, c) in data.keys.chars().enumerate() {
-            // Keep first key position for deduplication compatibility
+        for (idx, &c) in keys.iter().enumerate() {
+            // Some layouts map multiple physical keys to the same character.
             char_to_idx.entry(c).or_insert(idx);
         }
+        self.layouts.insert(data.name, Layout { keys, char_to_idx });
+        Ok(())
+    }
 
-        self.layouts.insert(
-            name.clone(),
-            Layout {
-                name,
-                keys: data.keys,
-                char_to_idx,
-            },
-        );
+    pub fn contains(&self, name: &str) -> bool {
+        self.layouts.contains_key(name)
     }
 
     pub fn translate_between(&self, text: &str, from_name: &str, to_name: &str) -> Option<String> {
         let from = self.layouts.get(from_name)?;
         let to = self.layouts.get(to_name)?;
-
-        let to_chars: Vec<char> = to.keys.chars().collect();
-        let mut result = String::with_capacity(text.len());
-
-        for c in text.chars() {
-            if let Some(&idx) = from.char_to_idx.get(&c) {
-                if let Some(&target_char) = to_chars.get(idx) {
-                    result.push(target_char);
-                    continue;
-                }
-            }
-            result.push(c);
-        }
-
-        Some(result)
+        Some(
+            text.chars()
+                .map(|c| from.char_to_idx.get(&c).map_or(c, |&idx| to.keys[idx]))
+                .collect(),
+        )
     }
 
     pub fn detect_source(
@@ -135,50 +121,43 @@ impl LayoutRegistry {
         active_names: &[String],
         min_hits: usize,
     ) -> Option<String> {
-        let letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
-
-        // 1. Look for unique character markers (unconditional match)
-        for name in active_names {
-            if let Some(uniques) = self.unique_chars.get(name) {
-                if letters.iter().any(|c| uniques.contains(c)) {
-                    return Some(name.clone());
-                }
-            }
-        }
-
-        // 2. Count match coverage
         let mut best_name = None;
         let mut max_hits = 0;
-
+        let mut ukrainian_i = None;
         for name in active_names {
-            if let Some(layout) = self.layouts.get(name) {
-                let hits = letters
-                    .iter()
-                    .filter(|c| layout.char_to_idx.contains_key(c))
-                    .count();
-
-                // Order in active_names config breaks ties (earlier layout wins)
-                if hits > max_hits {
-                    max_hits = hits;
-                    best_name = Some(name.clone());
+            let Some(layout) = self.layouts.get(name) else {
+                continue;
+            };
+            let markers = match name.as_str() {
+                "uk" => "єЄїЇґҐ",
+                "by" => "ўЎ",
+                "kz" => "әӘғҒқҚңҢөӨұҰүҮһҺ",
+                "de" => "ßäÄöÖüÜ",
+                _ => "",
+            };
+            let mut hits = 0;
+            for c in text.chars() {
+                if !c.is_alphabetic() || !layout.char_to_idx.contains_key(&c) {
+                    continue;
                 }
+                if markers.contains(c) {
+                    return Some(name.clone());
+                }
+                // Belarusian and Kazakh also use і. Their specific markers win.
+                if name == "uk" && matches!(c, 'і' | 'І') {
+                    ukrainian_i = Some(name);
+                }
+                hits += 1;
+            }
+            if hits > max_hits {
+                max_hits = hits;
+                best_name = Some(name);
             }
         }
-
-        if max_hits < min_hits {
-            return None;
-        }
-
-        best_name
+        ukrainian_i
+            .or(best_name.filter(|_| max_hits >= min_hits))
+            .cloned()
     }
-}
-
-fn get_layouts_dir() -> Option<PathBuf> {
-    let home = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok()?;
-    Some(home.join("layout-switcher").join("layouts"))
 }
 
 #[cfg(test)]
@@ -198,12 +177,12 @@ mod tests {
             "colemak".to_string(),
         ];
 
-        let registry = LayoutRegistry::load(&active);
+        let registry = LayoutRegistry::builtins();
 
         for name in &active {
             let layout = registry.layouts.get(name).expect("missing layout");
             assert_eq!(
-                layout.keys.chars().count(),
+                layout.keys.len(),
                 94,
                 "layout {} must have exactly 94 chars",
                 name
@@ -212,9 +191,33 @@ mod tests {
     }
 
     #[test]
+    fn physical_keys_match_each_builtin_layout() {
+        let registry = LayoutRegistry::builtins();
+        for (name, input, expected) in [
+            ("ru", "qwerty", "йцукен"),
+            ("uk", "s]'", "іїє"),
+            ("by", "ios", "шўы"),
+            ("kz", "2345", "әіңғ"),
+            ("de", "yz-", "zyß"),
+            ("dvorak", "qwerty", "',.pyf"),
+            ("colemak", "qwerty", "qwfpgj"),
+        ] {
+            assert_eq!(
+                registry.translate_between(input, "en", name).as_deref(),
+                Some(expected),
+                "{name}"
+            );
+            assert_eq!(
+                registry.translate_between(expected, name, "en").as_deref(),
+                Some(input),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn test_translate_between() {
-        let active = vec!["en".to_string(), "ru".to_string(), "de".to_string()];
-        let registry = LayoutRegistry::load(&active);
+        let registry = LayoutRegistry::builtins();
 
         assert_eq!(
             registry
@@ -246,7 +249,7 @@ mod tests {
             "by".to_string(),
             "kz".to_string(),
         ];
-        let registry = LayoutRegistry::load(&active);
+        let registry = LayoutRegistry::builtins();
 
         assert_eq!(
             registry.detect_source("привет", &active, 3),
@@ -275,5 +278,107 @@ mod tests {
         );
         // Under threshold should return None
         assert_eq!(registry.detect_source("ab", &active, 3), None);
+    }
+
+    #[test]
+    fn default_pair_respects_the_letter_threshold() {
+        let active = ["en".into(), "ru".into()];
+        let registry = LayoutRegistry::builtins();
+        for sample in ["a", "я", "ab2!", "я.я!", "aaя", "123"] {
+            assert_eq!(registry.detect_source(sample, &active, 3), None, "{sample}");
+        }
+        assert_eq!(
+            registry.detect_source("aaa", &active, 3).as_deref(),
+            Some("en")
+        );
+        assert_eq!(
+            registry.detect_source("яяя", &active, 3).as_deref(),
+            Some("ru")
+        );
+    }
+
+    #[test]
+    fn shared_i_is_a_ukrainian_marker_but_specific_markers_take_priority() {
+        let active = ["uk".into(), "by".into(), "kz".into(), "ru".into()];
+        let registry = LayoutRegistry::builtins();
+        for (sample, expected) in [
+            ("ї", "uk"),
+            ("і", "uk"),
+            ("І", "uk"),
+            ("іўся", "by"),
+            ("тілдерің", "kz"),
+        ] {
+            assert_eq!(
+                registry.detect_source(sample, &active, 100).as_deref(),
+                Some(expected),
+                "{sample}"
+            );
+        }
+    }
+
+    #[test]
+    fn kazakh_number_row_matches_xkb_in_both_directions() {
+        let registry = LayoutRegistry::builtins();
+        assert_eq!(
+            registry.translate_between("89*(", "en", "kz").as_deref(),
+            Some("үұҮҰ")
+        );
+        assert_eq!(
+            registry.translate_between("үұҮҰ", "kz", "en").as_deref(),
+            Some("89*(")
+        );
+    }
+
+    #[test]
+    fn malformed_key_counts_cannot_override_an_existing_layout() {
+        let mut registry = LayoutRegistry::builtins();
+        for count in [93, 95] {
+            assert!(registry
+                .add_layout(LayoutData {
+                    name: "ru".into(),
+                    keys: "я".repeat(count)
+                })
+                .is_err());
+            assert_eq!(
+                registry.translate_between("ghbdtn", "en", "ru").as_deref(),
+                Some("привет")
+            );
+        }
+    }
+
+    #[test]
+    fn coverage_prefers_more_matches_then_configuration_order() {
+        let registry = LayoutRegistry::builtins();
+        let active = ["de".into(), "en".into(), "ru".into()];
+        assert_eq!(
+            registry.detect_source("xyz", &active, 3).as_deref(),
+            Some("de")
+        );
+        assert_eq!(
+            registry.detect_source("abcмиря", &active, 3).as_deref(),
+            Some("ru")
+        );
+        assert_eq!(registry.detect_source("і", &active, 1), None);
+        assert_eq!(
+            registry.detect_source("ß", &active, 3).as_deref(),
+            Some("de")
+        );
+    }
+
+    #[test]
+    fn custom_layout_requires_a_name_and_a_valid_table() {
+        let mut registry = LayoutRegistry::builtins();
+        assert!(registry.parse_layout("name =").is_err());
+        let data = include_str!("../layouts/ru.toml");
+        assert!(registry.parse_layout(&data.replace("ru", " ")).is_err());
+        registry
+            .parse_layout(&data.replace("ru", "custom"))
+            .unwrap();
+        assert_eq!(
+            registry
+                .translate_between("ghbdtn 🦀", "en", "custom")
+                .as_deref(),
+            Some("привет 🦀")
+        );
     }
 }

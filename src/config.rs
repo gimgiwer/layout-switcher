@@ -1,22 +1,8 @@
-use serde::Deserialize;
-use std::fs;
-use std::path::PathBuf;
+use crate::layout::LayoutRegistry;
+use serde::{Deserialize, Serialize};
+use std::{env, fs, io, path::PathBuf};
 
-const DEFAULT_MIN_LETTER_HITS: usize = 3;
-const DEFAULT_MAX_SELECTION_BYTES: usize = 1024 * 1024;
-const DEFAULT_CLIPBOARD_DELAY_MS: u64 = 150;
-
-fn default_min_letter_hits() -> usize {
-    DEFAULT_MIN_LETTER_HITS
-}
-fn default_max_selection_bytes() -> usize {
-    DEFAULT_MAX_SELECTION_BYTES
-}
-fn default_clipboard_delay_ms() -> u64 {
-    DEFAULT_CLIPBOARD_DELAY_MS
-}
-
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize)]
 pub struct Config {
     pub primary: String,
     pub layouts: Vec<String>,
@@ -24,97 +10,126 @@ pub struct Config {
     pub tuning: Tuning,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
 pub struct Tuning {
-    #[serde(default = "default_min_letter_hits")]
     pub min_letter_hits: usize,
-    #[serde(default = "default_max_selection_bytes")]
     pub max_selection_bytes: usize,
-    #[serde(default = "default_clipboard_delay_ms")]
     pub clipboard_delay_ms: u64,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
         Self {
-            min_letter_hits: DEFAULT_MIN_LETTER_HITS,
-            max_selection_bytes: DEFAULT_MAX_SELECTION_BYTES,
-            clipboard_delay_ms: DEFAULT_CLIPBOARD_DELAY_MS,
+            min_letter_hits: 3,
+            max_selection_bytes: 1024 * 1024,
+            clipboard_delay_ms: 150,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            primary: "en".into(),
+            layouts: vec!["en".into(), "ru".into()],
+            tuning: Tuning::default(),
         }
     }
 }
 
 impl Config {
-    pub fn load() -> Self {
-        let path = get_config_path();
-        let mut config = if path.exists() {
-            match fs::read_to_string(&path) {
-                Ok(content) => toml::from_str(&content).unwrap_or_else(|e| {
-                    eprintln!("invalid config format: {e}, falling back to defaults");
-                    default_config()
-                }),
-                Err(e) => {
-                    eprintln!("failed to read config: {e}, using defaults");
-                    default_config()
-                }
+    pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = config_dir().ok_or("set HOME or XDG_CONFIG_HOME")?;
+        let path = dir.join("config.toml");
+        let mut config: Self = match fs::read_to_string(&path) {
+            Ok(content) => {
+                toml::from_str(&content).map_err(|e| format!("{}: {e}", path.display()))?
             }
-        } else {
-            // Write default config to disk so the user has a template to edit.
-            let default_conf = default_config();
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let config = Self::default();
+                fs::create_dir_all(dir)?;
+                let mut file = fs::File::create_new(path)?;
+                io::Write::write_all(&mut file, toml::to_string_pretty(&config)?.as_bytes())?;
+                config
             }
-            let template = r#"# Primary layout used as the physical layout bridge
-primary = "en"
-
-# Active layouts. The order determines tie-breaker priority.
-layouts = ["en", "ru"]
-
-[tuning]
-min_letter_hits = 3
-max_selection_bytes = 1048576
-clipboard_delay_ms = 150
-"#;
-            let _ = fs::write(&path, template);
-            default_conf
+            Err(e) => return Err(format!("{}: {e}", path.display()).into()),
         };
 
-        // Support environment overrides for containerized or systemd setups.
-        if let Ok(val) = std::env::var("LAYOUT_SWITCHER_MIN_LETTER_HITS") {
-            if let Ok(parsed) = val.parse() {
-                config.tuning.min_letter_hits = parsed;
-            }
+        if let Ok(val) = env::var("LAYOUT_SWITCHER_MIN_LETTER_HITS") {
+            config.tuning.min_letter_hits = val.parse()?;
         }
-        if let Ok(val) = std::env::var("LAYOUT_SWITCHER_MAX_SELECTION_BYTES") {
-            if let Ok(parsed) = val.parse() {
-                config.tuning.max_selection_bytes = parsed;
-            }
+        if let Ok(val) = env::var("LAYOUT_SWITCHER_MAX_SELECTION_BYTES") {
+            config.tuning.max_selection_bytes = val.parse()?;
         }
-        if let Ok(val) = std::env::var("LAYOUT_SWITCHER_CLIPBOARD_DELAY_MS") {
-            if let Ok(parsed) = val.parse() {
-                config.tuning.clipboard_delay_ms = parsed;
-            }
+        if let Ok(val) = env::var("LAYOUT_SWITCHER_CLIPBOARD_DELAY_MS") {
+            config.tuning.clipboard_delay_ms = val.parse()?;
         }
+        Ok(config)
+    }
 
-        config
+    pub fn validate(&mut self, registry: &LayoutRegistry) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        self.layouts.retain(|name| {
+            if !registry.contains(name) {
+                eprintln!("skipping unknown layout {name:?}");
+                return false;
+            }
+            seen.insert(name.clone())
+        });
+        if !self.layouts.contains(&self.primary) {
+            return Err(format!("primary layout {:?} must be active", self.primary));
+        }
+        if self.layouts.len() < 2 {
+            return Err("at least two distinct layouts are required".into());
+        }
+        if self.tuning.clipboard_delay_ms > 2000 {
+            return Err("clipboard_delay_ms exceeds 2000 ms".into());
+        }
+        Ok(())
     }
 }
 
-fn get_config_path() -> PathBuf {
-    std::env::var("XDG_CONFIG_HOME")
+pub fn config_dir() -> Option<PathBuf> {
+    env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
-            PathBuf::from(home).join(".config")
-        })
-        .join("layout-switcher")
-        .join("config.toml")
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|p| p.join("layout-switcher"))
 }
 
-fn default_config() -> Config {
-    Config {
-        primary: "en".to_string(),
-        layouts: vec!["en".to_string(), "ru".to_string()],
-        tuning: Tuning::default(),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_tuning_inherits_unspecified_defaults() {
+        let tuning: Tuning = toml::from_str("min_letter_hits = 7").unwrap();
+        assert_eq!(tuning.min_letter_hits, 7);
+        assert_eq!(tuning.max_selection_bytes, 1_048_576);
+        assert_eq!(tuning.clipboard_delay_ms, 150);
+    }
+
+    #[test]
+    fn clipboard_delay_is_bounded() {
+        let mut config = Config::default();
+        let registry = LayoutRegistry::builtins();
+        config.tuning.clipboard_delay_ms = 2000;
+        config.validate(&registry).unwrap();
+        config.tuning.clipboard_delay_ms += 1;
+        assert!(config.validate(&registry).is_err());
+    }
+
+    #[test]
+    fn skip_unknown_targets_and_duplicates_in_order() {
+        let mut config: Config =
+            toml::from_str("primary='en'\nlayouts=['en','typo','ru','en','de']").unwrap();
+        let registry = LayoutRegistry::builtins();
+        config.validate(&registry).unwrap();
+        assert_eq!(config.layouts, ["en", "ru", "de"]);
+        config.primary = "uk".into();
+        assert!(config.validate(&registry).is_err());
+        config.primary = "en".into();
+        config.layouts = vec!["en".into(), "en".into()];
+        assert!(config.validate(&registry).is_err());
     }
 }

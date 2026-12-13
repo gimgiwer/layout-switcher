@@ -12,13 +12,13 @@
 ### Выбор раскладки
 
 1. **Источник**
-   - Буквы-маркеры: `і` → `uk`, `ў` → `by`, `ә`/`ң`/`ғ` → `kz`, `ß` → `de`, кириллица без маркеров → `ru`. Один маркер — немедленный матч, `min_letter_hits` не применяется.
+   - Для активных раскладок одной буквы-маркера достаточно. Это `єїґ` для `uk`, `ў` для `by`, `әғқңөұүһ` для `kz` и `ßäöü` для `de`. Если других маркеров нет, `і` указывает на `uk`.
    - Без маркеров побеждает раскладка с максимальным покрытием букв; при равенстве — первая в конфиге (`min_letter_hits` действует).
 2. **Цель**
    - Вторичная → `primary` (по умолчанию `en`).
    - `primary` → первая активная вторичная.
 3. **Double Press**
-   - Повторное нажатие в течение 2 секунд: демон распознаёт собственный результат по выделению, восстанавливает оригинал и переводит в следующую раскладку списка. Цикл `EN -> RU -> DE -> EN`, без IPC с композитором.
+   - В течение двух секунд после успешного ввода выдели исходный текст или результат и нажми ещё раз. Демон переведёт исходный текст в следующую раскладку. Чтобы получить цикл `en → ru → de → en`, добавь `de` в конец списка.
 
 ## Зависимости
 
@@ -66,16 +66,20 @@ binds {
 primary = "en"
 
 # order matters: first one wins detection ties
-layouts = ["en", "ru", "de"]
+layouts = ["en", "ru"]
 
 [tuning]
 # fewer letters = too noisy to detect reliably
 min_letter_hits = 3
-# 1 MB cap so a fat selection can't stall the daemon
+# Stop reading after the first byte over the limit.
 max_selection_bytes = 1048576
-# clipboard fallback needs a beat before paste lands
+# Wait before Ctrl+V and before restoring the clipboard.
 clipboard_delay_ms = 150
 ```
+
+В списке нужны `primary` и хотя бы одна другая доступная раскладка. Демон пропускает повторения и неизвестные имена. При ошибке в TOML или отсутствии нужной пары он сообщает об ошибке и завершает работу.
+
+Демон читает выделение и сохранённый текст буфера в пределах `max_selection_bytes`. На чтение отводится 2 секунды, на передачу текста в `wtype` или `wl-copy` — 10 секунд. При ошибке прямого ввода резервная вставка через Ctrl+V работает только с обычным текстом UTF-8. Перед вставкой и восстановлением демон проверяет содержимое буфера. Проверка и запись выполняются отдельными командами. Задержку `clipboard_delay_ms` можно задать от 0 до 2000 мс.
 
 ### Свои раскладки
 
@@ -87,7 +91,7 @@ name = "my_layout"
 keys = "..."
 ```
 
-Примеры — `layouts/` в репозитории.
+В `keys` должно быть ровно 94 символа. Демон пропускает некорректные таблицы и пишет причину в stderr. Примеры есть в `layouts/`.
 
 ## Лицензия
 
@@ -105,13 +109,13 @@ Fixes text typed in the wrong layout (`ghbdtn` → `привет`): the daemon r
 ### Layout selection
 
 1. **Source**
-   - Marker letters: `і` → `uk`, `ў` → `by`, `ә`/`ң`/`ғ` → `kz`, `ß` → `de`, Cyrillic without markers → `ru`. One marker is an immediate match; `min_letter_hits` is skipped.
+   - One marker bypasses the threshold for an active layout. The markers are `єїґ` for `uk`, `ў` for `by`, `әғқңөұүһ` for `kz` and `ßäöü` for `de`. If there are no other markers, `і` selects `uk`.
    - Without markers, highest letter coverage wins; ties go to the first layout in the config (`min_letter_hits` applies).
 2. **Target**
    - Secondary → `primary` (defaults to `en`).
    - `primary` → first active secondary.
 3. **Double Press**
-   - Repeat the hotkey within 2 seconds: the daemon recognizes its own output in the selection, restores the original, and translates to the next layout in the list. `EN -> RU -> DE -> EN` cycle, no compositor IPC.
+   - Repeat within two seconds of successful input with the original or the result selected. The daemon translates the original into the next layout. Append `de` to the default list for an `en → ru → de → en` cycle.
 
 ## Dependencies
 
@@ -159,16 +163,20 @@ Auto-generated at `~/.config/layout-switcher/config.toml`:
 primary = "en"
 
 # order matters: first one wins detection ties
-layouts = ["en", "ru", "de"]
+layouts = ["en", "ru"]
 
 [tuning]
 # fewer letters = too noisy to detect reliably
 min_letter_hits = 3
-# 1 MB cap so a fat selection can't stall the daemon
+# Stop reading after the first byte over the limit.
 max_selection_bytes = 1048576
-# clipboard fallback needs a beat before paste lands
+# Wait before Ctrl+V and before restoring the clipboard.
 clipboard_delay_ms = 150
 ```
+
+Include `primary` and at least one other available layout. The daemon skips duplicates and unknown names. Invalid config TOML or a missing layout pair stops startup with an error.
+
+The daemon limits both selection and saved clipboard reads to `max_selection_bytes`. Reads time out after 2 seconds. Sending text to `wtype` or `wl-copy` times out after 10 seconds. If direct input fails, Ctrl+V fallback requires a plain UTF-8 text clipboard. The daemon checks the contents before pasting and restoring. Checks and writes are separate commands. Set `clipboard_delay_ms` between 0 and 2000 ms.
 
 ### Custom layouts
 
@@ -180,7 +188,7 @@ name = "my_layout"
 keys = "..."
 ```
 
-See the repo's `layouts/` directory for examples — all eight built-ins are there.
+Use exactly 94 characters in `keys`. The daemon skips invalid tables and reports the reason on stderr. See `layouts/` for examples.
 
 ## License
 
