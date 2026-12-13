@@ -17,6 +17,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install XKB headers and keyboard data
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data libx11-data
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: rustup run stable cargo fmt --check
       - run: rustup run stable cargo clippy --locked --all-targets -- -D warnings
@@ -35,13 +39,16 @@ jobs:
             test -s ".github/releases/v$version.md"
           fi
           rustup target add --toolchain stable x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          rustup run stable cargo test --locked --target x86_64-unknown-linux-musl
           rustup run stable cargo build --locked --release --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
           mkdir dist
+          cp /usr/share/doc/xkb-data/copyright dist/xkb-data.COPYING
+          cp /usr/share/doc/libx11-data/copyright dist/libx11.COPYING
           for arch in x86_64 aarch64; do
             target="$arch-unknown-linux-musl"
             dir="target/$target/release"
             file "$dir/layout-switcher" | grep -E 'static(ally|-pie) linked'
-            tar -czf "dist/layout-switcher-v$version-$target.tar.gz" README.md LICENSE layout-switcher.service layouts -C "$dir" layout-switcher
+            tar -czf "dist/layout-switcher-v$version-$target.tar.gz" README.md LICENSE layout-switcher.service layouts -C "$PWD/dist" xkb-data.COPYING libx11.COPYING -C "$PWD/$dir" layout-switcher
           done
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             cp ".github/releases/v$version.md" dist/notes.md

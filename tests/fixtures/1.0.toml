@@ -1,0 +1,10 @@
+# Primary layout used as the physical layout bridge
+primary = "en"
+
+# Active layouts. The order determines tie-breaker priority.
+layouts = ["en", "ru"]
+
+[tuning]
+min_letter_hits = 3
+max_selection_bytes = 1048576
+clipboard_delay_ms = 150

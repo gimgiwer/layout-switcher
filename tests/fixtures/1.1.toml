@@ -1,0 +1,10 @@
+primary = "en"
+layouts = [
+    "en",
+    "ru",
+]
+
+[tuning]
+min_letter_hits = 3
+max_selection_bytes = 1048576
+clipboard_delay_ms = 150

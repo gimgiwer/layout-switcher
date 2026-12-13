@@ -1,4 +1,4 @@
-use crate::config::Tuning;
+use crate::config::{Shortcut, Tuning};
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -84,6 +84,10 @@ fn write(program: &str, args: &[&str], text: &str) -> io::Result<()> {
 }
 
 pub fn selection(limit: usize) -> io::Result<String> {
+    match crate::native::read(limit, true) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => (),
+        result => return result,
+    }
     read(&["-p", "--no-newline"], limit)
 }
 
@@ -105,10 +109,29 @@ fn clipboard(limit: usize) -> io::Result<(String, String)> {
     Ok((mime.into(), read(&["--no-newline", "--type", mime], limit)?))
 }
 
-fn paste(text: &str, tuning: &Tuning) -> io::Result<()> {
+fn paste(
+    text: &str,
+    tuning: &Tuning,
+    terminal: Option<Shortcut>,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
     let limit = tuning.max_selection_bytes;
-    let (mime, saved) = clipboard(limit)?;
+
     let delay = Duration::from_millis(tuning.clipboard_delay_ms);
+    let shortcut = terminal.unwrap_or(Shortcut::CtrlV);
+    // The clipboard owner must outlive a one-shot process.
+    match crate::native::check_paste_support() {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => (),
+        Err(e) => return Err(e),
+        Ok(()) if !tuning.once => {
+            match crate::native::paste(text, limit, delay, shortcut, &check) {
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => (),
+                result => return result,
+            }
+        }
+        Ok(()) => (),
+    }
+    let (mime, saved) = clipboard(limit)?;
     let copy = |s: &str| write("wl-copy", &["--type", &mime], s);
     copy(text)?;
     thread::sleep(delay);
@@ -117,8 +140,14 @@ fn paste(text: &str, tuning: &Tuning) -> io::Result<()> {
         return Err(io::Error::other("clipboard changed before paste"));
     }
     let mut command = Command::new("wtype");
-    command.args(["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
-    let result = run(command, READ_TIMEOUT, |_| || Ok(()));
+    if shortcut == Shortcut::CtrlShiftV {
+        command.args([
+            "-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl",
+        ]);
+    } else {
+        command.args(["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
+    }
+    let result = check().and_then(|_| run(command, READ_TIMEOUT, |_| || Ok(())));
     thread::sleep(delay);
     if unchanged() {
         if let Err(e) = copy(&saved) {
@@ -128,7 +157,20 @@ fn paste(text: &str, tuning: &Tuning) -> io::Result<()> {
     result
 }
 
-pub fn type_text(text: &str, tuning: &Tuning) -> io::Result<()> {
+pub fn type_text(
+    text: &str,
+    tuning: &Tuning,
+    terminal: Option<Shortcut>,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    check()?;
+    if tuning.paste || (terminal.is_some() && text.contains(['\r', '\n', '\t'])) {
+        return paste(text, tuning, terminal, check);
+    }
+    match crate::native::type_text(text, None) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => (),
+        result => return result,
+    }
     match write("wtype", &["-"], text) {
         Ok(()) => Ok(()),
         Err(e)
@@ -141,7 +183,7 @@ pub fn type_text(text: &str, tuning: &Tuning) -> io::Result<()> {
         }
         Err(e) => {
             eprintln!("direct typing failed: {e}");
-            paste(text, tuning)
+            paste(text, tuning, terminal, check)
         }
     }
 }

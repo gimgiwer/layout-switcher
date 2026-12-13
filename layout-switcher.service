@@ -5,7 +5,9 @@ PartOf=graphical-session.target
 
 [Service]
 ExecStart=%h/.local/bin/layout-switcher
+ExecReload=/usr/bin/kill -HUP $MAINPID
 Restart=on-failure
+RestartPreventExitStatus=73
 RestartSec=2
 NoNewPrivileges=true
 

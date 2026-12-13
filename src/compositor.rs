@@ -56,22 +56,7 @@ impl Keyboard {
         }
         let names = names
             .iter()
-            .map(|name| {
-                let id = match name.as_str() {
-                    "English (US)" | "us" => "en",
-                    "Russian" => "ru",
-                    "German" => "de",
-                    "Ukrainian" | "ua" => "uk",
-                    "Belarusian" => "by",
-                    "Kazakh" => "kz",
-                    "English (Dvorak)" | "us(dvorak)" => "dvorak",
-                    "English (Colemak)" | "us(colemak)" => "colemak",
-                    other if registry.contains(other) => other,
-                    other => crate::xkb::code(other)?,
-                };
-                (registry.contains(id) || (system.sync_layouts && registry.ensure(id)))
-                    .then(|| id.to_owned())
-            })
+            .map(|name| resolve(name, system.sync_layouts, registry))
             .collect();
         Ok(Some(Self {
             backend,
@@ -82,6 +67,9 @@ impl Keyboard {
     }
 
     pub fn active(&self) -> Option<&str> {
+        if self.backend == "gnome" {
+            return None;
+        }
         self.names[self.current].as_deref()
     }
 
@@ -96,7 +84,7 @@ impl Keyboard {
     }
 
     pub fn switch(&self, target: &str) -> io::Result<()> {
-        if self.active() == Some(target) {
+        if self.backend == "gnome" || self.active() == Some(target) {
             return Ok(());
         }
         let Some(index) = self
@@ -112,6 +100,143 @@ impl Keyboard {
         let reply = niri(json!({"Action":{"SwitchLayout":{"layout":{"Index":index}}}}))?;
         if reply != "Handled" {
             return Err(io::Error::other("unexpected niri reply"));
+        }
+        Ok(())
+    }
+}
+
+fn resolve(name: &str, sync: bool, registry: &mut LayoutRegistry) -> Option<String> {
+    let id = match name {
+        "English (US)" | "us" => "en",
+        "Russian" => "ru",
+        "German" => "de",
+        "Ukrainian" | "ua" => "uk",
+        "Belarusian" => "by",
+        "Kazakh" => "kz",
+        "English (Dvorak)" | "us(dvorak)" => "dvorak",
+        "English (Colemak)" | "us(colemak)" => "colemak",
+        other if registry.contains(other) => other,
+        other => crate::xkb::code(other)?,
+    };
+    (registry.contains(id) || (sync && registry.ensure(id))).then(|| id.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_controls_loading_new_layouts() {
+        let mut registry = LayoutRegistry::builtins();
+        assert_eq!(resolve("French", false, &mut registry), None);
+        assert!(!registry.contains("fr"));
+        assert_eq!(
+            resolve("French", true, &mut registry).as_deref(),
+            Some("fr")
+        );
+        assert_eq!(
+            registry.translate_between("qwerty", "en", "fr").as_deref(),
+            Some("azerty")
+        );
+        assert_eq!(
+            resolve("French", false, &mut registry).as_deref(),
+            Some("fr")
+        );
+    }
+}
+
+#[derive(PartialEq, Default)]
+pub struct Focus {
+    id: Option<Value>,
+    pub terminal: Option<crate::config::Shortcut>,
+}
+
+impl Focus {
+    pub fn query(system: &System) -> io::Result<Self> {
+        if !system.exclude_apps.is_empty()
+            && (!matches!(system.backend.resolve(), Some("niri" | "sway" | "hyprland"))
+                || env::var_os("XDG_RUNTIME_DIR").is_none())
+        {
+            return Err(io::Error::other(
+                "cannot enforce app exclusions without focus information",
+            ));
+        }
+        if env::var_os("XDG_RUNTIME_DIR").is_none() {
+            return Ok(Self::default());
+        }
+        let (id, app) = match system.backend.resolve() {
+            Some("niri") => {
+                let reply = niri(json!("FocusedWindow"))?;
+                let w = &reply["FocusedWindow"];
+                (w["id"].clone(), w["app_id"].clone())
+            }
+            Some("hyprland") => {
+                let w: Value = serde_json::from_str(&crate::wayland::capture(
+                    "hyprctl",
+                    &["-j", "activewindow"],
+                    65536,
+                )?)?;
+                (w["address"].clone(), w["class"].clone())
+            }
+            Some("sway") => {
+                fn focused(w: &Value) -> Option<&Value> {
+                    if w["focused"] == true {
+                        return Some(w);
+                    }
+                    ["nodes", "floating_nodes"]
+                        .into_iter()
+                        .filter_map(|k| w[k].as_array())
+                        .flatten()
+                        .find_map(focused)
+                }
+                let tree: Value = serde_json::from_str(&crate::wayland::capture(
+                    "swaymsg",
+                    &["-r", "-t", "get_tree"],
+                    4 << 20,
+                )?)?;
+                let w = focused(&tree).ok_or_else(|| io::Error::other("no focused window"))?;
+                (w["id"].clone(), w["app_id"].clone())
+            }
+            _ => return Ok(Self::default()),
+        };
+        if id.is_null() {
+            return Err(io::Error::other("no focused window"));
+        }
+        let app = app.as_str().unwrap_or_default().to_ascii_lowercase();
+        if !system.exclude_apps.is_empty()
+            && (app.is_empty()
+                || system
+                    .exclude_apps
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&app)))
+        {
+            return Err(io::Error::other("excluded or unknown application"));
+        }
+        let terminal = system
+            .terminal_apps
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&app))
+            || matches!(
+                app.rsplit('.').next().unwrap_or_default(),
+                "foot"
+                    | "footclient"
+                    | "kitty"
+                    | "alacritty"
+                    | "wezterm"
+                    | "konsole"
+                    | "terminal"
+                    | "ghostty"
+                    | "tilix"
+                    | "ptyxis"
+            );
+        Ok(Self {
+            id: Some(id),
+            terminal: terminal.then_some(system.terminal_paste),
+        })
+    }
+    pub fn check(&self, system: &System) -> io::Result<()> {
+        if self.id.is_some() && *self != Self::query(system)? {
+            return Err(io::Error::other("focus changed"));
         }
         Ok(())
     }

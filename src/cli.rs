@@ -1,19 +1,90 @@
 use crate::wayland::capture;
 use serde::Deserialize;
-use std::{fs, io};
+use std::io;
 
 type Keyboard = (Vec<String>, usize, String);
 
 pub fn query(backend: &str) -> io::Result<Keyboard> {
     match backend {
+        "kde" => plasma(),
+        "gnome" => gnome(&capture(
+            "gsettings",
+            &["get", "org.gnome.desktop.input-sources", "sources"],
+            65536,
+        )?),
         "sway" => sway(&capture("swaymsg", &["-r", "-t", "get_inputs"], 1 << 20)?),
         "hyprland" => {
             let devices = capture("hyprctl", &["-j", "devices"], 1 << 20)?;
-            let rules = fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst")?;
-            hyprland(&devices, &rules)
+            hyprland(&devices, crate::xkb::rules())
         }
         _ => Err(io::ErrorKind::Unsupported.into()),
     }
+}
+
+fn dbus<T: serde::de::DeserializeOwned>(args: &[&str]) -> io::Result<T> {
+    let mut call = vec![
+        "--user",
+        "--json=short",
+        "call",
+        "org.kde.keyboard",
+        "/Layouts",
+        "org.kde.KeyboardLayouts",
+    ];
+    call.extend_from_slice(args);
+    #[derive(Deserialize)]
+    struct Reply<T> {
+        data: (T,),
+    }
+    let reply: Reply<T> = serde_json::from_str(&capture("busctl", &call, 65536)?)?;
+    Ok(reply.data.0)
+}
+
+fn plasma() -> io::Result<Keyboard> {
+    let layouts: Vec<(String, String, String)> = dbus(&["getLayoutsList"])?;
+    let names = layouts
+        .into_iter()
+        .map(|(code, _, description)| {
+            if crate::xkb::code(&description).is_some() {
+                description
+            } else {
+                code
+            }
+        })
+        .collect();
+    Ok((names, dbus(&["getLayout"])?, String::new()))
+}
+
+fn gnome(sources: &str) -> io::Result<Keyboard> {
+    // GSettings prints a GVariant array of (type, id) pairs.
+    let mut names = Vec::new();
+    for pair in sources
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split("),")
+    {
+        let Some((kind, id)) = pair
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .split_once(',')
+        else {
+            continue;
+        };
+        if kind.trim() != "'xkb'" {
+            continue;
+        }
+        let id = id.trim().trim_matches(char::from(39));
+        let code = id.split_once('+').map_or_else(
+            || id.to_owned(),
+            |(name, variant)| format!("{name}({variant})"),
+        );
+        names.push(code);
+    }
+    if names.is_empty() {
+        return Err(io::Error::other("no GNOME XKB sources"));
+    }
+    Ok((names, 0, String::new()))
 }
 
 fn sway(json: &str) -> io::Result<Keyboard> {
@@ -70,7 +141,7 @@ fn hyprland(json: &str, rules: &str) -> io::Result<Keyboard> {
         .collect();
 
     // Hyprland reports the current layout by its XKB description.
-    for (code, label) in crate::xkb::descriptions(rules) {
+    for (code, label) in crate::rules::descriptions(rules) {
         if label == keyboard.active_keymap {
             if let Some(index) = names.iter().position(|name| name == &code) {
                 return Ok((names, index, keyboard.name));
@@ -102,6 +173,13 @@ fn accepted(backend: &str, reply: &str) -> io::Result<bool> {
 }
 
 pub fn switch(backend: &str, device: &str, index: usize) -> io::Result<()> {
+    if backend == "kde" {
+        return if dbus::<bool>(&["setLayout", "u", &index.to_string()])? {
+            Ok(())
+        } else {
+            Err(io::Error::other("Plasma rejected layout switch"))
+        };
+    }
     if !valid_device(device) {
         return Err(io::Error::other("unsupported keyboard identifier"));
     }

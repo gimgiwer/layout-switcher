@@ -1,13 +1,17 @@
+type Keymap = (Vec<Option<char>>, std::collections::BTreeMap<usize, u32>);
 mod cli;
+mod commands;
 mod compositor;
 mod config;
 mod layout;
+mod native;
+mod rules;
 mod wayland;
 mod xkb;
 
 use std::time::{Duration, Instant};
 
-use signal_hook::consts::{SIGUSR1, SIGUSR2};
+use signal_hook::consts::{SIGHUP, SIGUSR1, SIGUSR2};
 use signal_hook::iterator::Signals;
 
 use compositor::Keyboard;
@@ -53,6 +57,14 @@ fn collapse_newlines(text: &str) -> String {
 }
 
 fn process(collapse: bool, config: &Config, registry: &mut LayoutRegistry, state: &mut State) {
+    let focus = match compositor::Focus::query(&config.system) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("cannot verify focus: {e}");
+            return;
+        }
+    };
+    let check = || focus.check(&config.system);
     let raw = match wayland::selection(config.tuning.max_selection_bytes) {
         Ok(text) => text,
         Err(e) => {
@@ -123,12 +135,12 @@ fn process(collapse: bool, config: &Config, registry: &mut LayoutRegistry, state
         eprintln!("translation from {source} to {target} failed");
         return;
     };
-    if let Err(e) = wayland::type_text(&translated, &config.tuning) {
+    if let Err(e) = wayland::type_text(&translated, &config.tuning, focus.terminal, check) {
         eprintln!("could not type translation: {e}");
         return;
     }
     if let Some(keyboard) = keyboard.filter(|_| config.system.switch_after_replace) {
-        if let Err(e) = keyboard.switch(target) {
+        if let Err(e) = check().and_then(|_| keyboard.switch(target)) {
             eprintln!("could not switch to {target}: {e}");
         }
     }
@@ -142,24 +154,109 @@ fn process(collapse: bool, config: &Config, registry: &mut LayoutRegistry, state
     state.last_time = Some(Instant::now());
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        eprintln!("WAYLAND_DISPLAY is not set, wl-copy/wtype won't work");
-        std::process::exit(1);
-    }
+type Error = Box<dyn std::error::Error>;
 
-    let mut config = Config::load()?;
+fn settings(content: &str, strict: bool) -> Result<(Config, LayoutRegistry), Error> {
+    let mut config = Config::parse(content)?;
     let mut registry = LayoutRegistry::load();
     for name in &config.layouts {
         registry.ensure(name);
     }
+    let requested = config.layouts.len();
     config.validate(&registry)?;
+    if strict && (requested != config.layouts.len() || registry.invalid_custom()) {
+        return Err("unknown, duplicate or invalid layout".into());
+    }
+    Ok((config, registry))
+}
+
+fn doctor() -> Result<(), Error> {
+    println!(
+        "WAYLAND_DISPLAY = {}",
+        std::env::var("WAYLAND_DISPLAY").unwrap_or_default()
+    );
+    let (config, mut registry) = settings(&Config::read(false)?, true)?;
+    println!(
+        "Config {:?}, layouts {:?}",
+        config::config_dir(),
+        config.layouts
+    );
+    println!(
+        "Backend {}",
+        config.system.backend.resolve().unwrap_or("manual")
+    );
+    use std::os::unix::fs::PermissionsExt;
+    for tool in [
+        "wl-paste",
+        "wl-copy",
+        "wtype",
+        "busctl",
+        "gsettings",
+        "hyprctl",
+        "swaymsg",
+    ] {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let available = std::env::split_paths(&path).any(|d| {
+            d.join(tool)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        });
+        println!("{tool} = {available}");
+    }
+    let ipc = Keyboard::query(&config.system, &mut registry);
+    if let Err(e) = &ipc {
+        println!("IPC error: {e}")
+    }
+    if let Ok(Some(k)) = &ipc {
+        println!("Detected {:?}, active {:?}", k.layouts(), k.active());
+    }
+    native::doctor()?;
+    ipc?;
+    Ok(())
+}
+
+fn main() -> Result<(), Error> {
+    let once = match commands::run()? {
+        commands::Mode::Done => return Ok(()),
+        commands::Mode::Daemon => false,
+        commands::Mode::Once => true,
+    };
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return Err("WAYLAND_DISPLAY is not set".into());
+    }
+    let path = config::config_dir()
+        .ok_or("set HOME or XDG_CONFIG_HOME")?
+        .join("config.toml");
+    let _lock = if once { None } else { Some(commands::lock()?) };
+    let mut previous = Config::read(!once)?;
+    let (mut config, mut registry) = settings(&previous, false)?;
     let mut state = State::default();
-
+    if once {
+        config.tuning.once = true;
+        process(false, &config, &mut registry, &mut state);
+        if state.last_time.is_none() {
+            return Err("no replacement made".into());
+        }
+        return Ok(());
+    }
     let mut signals = Signals::new([SIGUSR1, SIGUSR2]).expect("can't install signal handlers");
-
+    signals.add_signal(SIGHUP)?;
     for sig in signals.forever() {
-        process(sig == SIGUSR2, &config, &mut registry, &mut state);
+        match std::fs::read_to_string(&path) {
+            Ok(bytes) if sig == SIGHUP || bytes != previous => match settings(&bytes, true) {
+                Ok(next) => {
+                    (config, registry) = next;
+                    state = State::default();
+                    previous = bytes;
+                }
+                Err(e) => eprintln!("reload failed, keeping previous settings: {e}"),
+            },
+            Err(e) => eprintln!("cannot reload {}: {e}", path.display()),
+            _ => (),
+        }
+        if sig != SIGHUP {
+            process(sig == SIGUSR2, &config, &mut registry, &mut state);
+        }
     }
     Ok(())
 }

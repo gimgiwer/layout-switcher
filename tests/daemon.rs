@@ -104,6 +104,12 @@ if [ -f typed ]; then : > duplicate; fi
         }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_layout-switcher"));
         cmd.env_clear();
+        if config_dir.join("empty-xkb").exists() {
+            cmd.env("XKB_CONFIG_ROOT", config_dir.join("empty-xkb"));
+        }
+        if config_dir.join("runtime").exists() {
+            cmd.env("XDG_RUNTIME_DIR", config_dir.join("runtime"));
+        }
         let socket = config_dir.join("niri.sock");
         if socket.exists() {
             cmd.env("NIRI_SOCKET", socket);
@@ -379,6 +385,112 @@ mod niri {
         writeln!(socket, "{response}").unwrap();
     }
 
+    #[test]
+    fn excluded_apps_skip_selection_and_terminal_overrides_control_paste() {
+        let mut listener = None;
+        let daemon = Daemon::ready(|dir| {
+            fs::create_dir(dir.join("runtime")).unwrap();
+            listener = Some(UnixListener::bind(dir.join("niri.sock")).unwrap());
+            fs::write(dir.join("config.toml"),"[system]\nexclude_apps=['vault']\nterminal_apps=['custom']\nswitch_after_replace=false\n[tuning]\npaste=true\nclipboard_delay_ms=2").unwrap();
+        });
+        let socket = listener.unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let window = r#""FocusedWindow""#;
+        daemon.signal("-USR1", "ghbdtn");
+        exchange(
+            &socket,
+            window,
+            r#"{"Ok":{"FocusedWindow":{"id":4,"app_id":"Vault"}}}"#,
+        );
+        wait_for("exclusion", || {
+            fs::read_to_string(daemon.dir.join("errors"))
+                .unwrap()
+                .contains("excluded")
+        });
+        assert!(!daemon.dir.join("typed").exists());
+        assert!(!daemon.dir.join("copied").exists());
+        let cmd = daemon.dir.join("wtype");
+        fs::write(
+            cmd,
+            "#!/bin/sh\nprintf '%s' \"$*\" > pending-keys\n/bin/mv pending-keys keys\n",
+        )
+        .unwrap();
+        fs::write(daemon.dir.join("clipboard"), "original").unwrap();
+        for (setting, keys) in [
+            ("ctrl-shift-v", "-M ctrl -M shift -k v -m shift -m ctrl"),
+            ("ctrl-v", "-M ctrl -k v -m ctrl"),
+        ] {
+            fs::write(daemon.dir.join("config/layout-switcher/config.toml"),format!("[system]\nterminal_apps=['custom']\nterminal_paste='{setting}'\nswitch_after_replace=false\n[tuning]\npaste=true\nclipboard_delay_ms=2")).unwrap();
+            let app = r#"{"Ok":{"FocusedWindow":{"id":8,"app_id":"Custom"}}}"#;
+            daemon.signal("-USR1", "ghbdtn");
+            exchange(&socket, window, app);
+            exchange(
+                &socket,
+                QUERY,
+                r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","Russian"],"current_idx":0}}}"#,
+            );
+            exchange(&socket, window, app);
+            exchange(&socket, window, app);
+            assert_eq!(daemon.read("keys"), keys);
+            wait_for("restore", || {
+                fs::read_to_string(daemon.dir.join("clipboard")).unwrap() == "original"
+            });
+        }
+    }
+
+    #[test]
+    fn focus_change_cancels_input_and_terminal_paste_uses_shift() {
+        let mut listener = None;
+        let daemon = Daemon::ready(|dir| {
+            fs::create_dir(dir.join("runtime")).unwrap();
+            listener = Some(UnixListener::bind(dir.join("niri.sock")).unwrap());
+            fs::write(
+                dir.join("config.toml"),
+                "[system]\nswitch_after_replace=false\n[tuning]\npaste=true\nclipboard_delay_ms=2",
+            )
+            .unwrap();
+        });
+        let socket = listener.unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let window = r#""FocusedWindow""#;
+        let foot = r#"{"Ok":{"FocusedWindow":{"id":5,"app_id":"foot"}}}"#;
+        let other = r#"{"Ok":{"FocusedWindow":{"id":7,"app_id":"foot"}}}"#;
+        let layouts =
+            r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","Russian"],"current_idx":0}}}"#;
+        let cmd = daemon.dir.join("wtype");
+        fs::write(
+            &cmd,
+            "#!/bin/sh\nprintf '%s' \"$*\" > keys\n/bin/cat clipboard > inserted\n",
+        )
+        .unwrap();
+        fs::write(daemon.dir.join("clipboard"), "original").unwrap();
+        for response in [other, foot] {
+            daemon.signal("-USR1", "ghbdtn");
+            exchange(&socket, window, foot);
+            exchange(&socket, QUERY, layouts);
+            exchange(&socket, window, foot);
+            exchange(&socket, window, response);
+            wait_for("clipboard restoration", || {
+                fs::read_to_string(daemon.dir.join("clipboard")).unwrap() == "original"
+            });
+            if response == other {
+                assert!(!daemon.dir.join("keys").exists());
+                wait_for("focus change diagnostic", || {
+                    fs::read_to_string(daemon.dir.join("errors"))
+                        .unwrap()
+                        .contains("focus changed")
+                });
+                assert!(daemon.read("errors").contains("focus changed"));
+            } else {
+                assert_eq!(
+                    daemon.read("keys"),
+                    "-M ctrl -M shift -k v -m shift -m ctrl"
+                );
+                assert_eq!(daemon.read("inserted"), "привет");
+            }
+        }
+    }
+
     const QUERY: &str = r#""KeyboardLayouts""#;
 
     #[test]
@@ -455,22 +567,14 @@ mod niri {
     }
 
     #[test]
-    fn resolves_xkb_display_names_and_skips_compilation_when_sync_is_off() {
+    fn resolves_xkb_display_names_without_a_helper() {
         for sync in [true, false] {
             let (daemon, socket) = setup(Some(&format!(
                 "[system]\nsync_layouts={sync}\nswitch_after_replace=false"
             )));
-            let path = daemon.dir.join("xkbcli");
-            fs::write(
-                &path,
-                r#"#!/bin/sh
-[ "$1 $2 $3" = "compile-keymap --layout fr" ] || exit 1
-: > compiled
-echo 'key <AD01> { [ a, A ] };'
-"#,
-            )
-            .unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            let helper = daemon.dir.join("xkbcli");
+            fs::write(&helper, "#!/bin/sh\n: > helper-called\nexit 1\n").unwrap();
+            fs::set_permissions(helper, fs::Permissions::from_mode(0o700)).unwrap();
             daemon.signal("-USR1", "qqq");
             exchange(
                 &socket,
@@ -478,7 +582,7 @@ echo 'key <AD01> { [ a, A ] };'
                 r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","French"],"current_idx":0}}}"#,
             );
             assert_eq!(daemon.read("typed"), if sync { "aaa" } else { "ййй" });
-            assert_eq!(daemon.dir.join("compiled").exists(), sync);
+            assert!(!daemon.dir.join("helper-called").exists());
         }
     }
 
@@ -564,19 +668,6 @@ echo 'key <AD01> { [ a, A ] };'
 fn xkb_layout_uses_physical_keys_and_shift() {
     let daemon = Daemon::ready(|dir| {
         fs::write(dir.join("config.toml"), "layouts=['en','fr']").unwrap();
-        let path = dir.parent().unwrap().parent().unwrap().join("xkbcli");
-        fs::write(
-            &path,
-            r#"#!/bin/sh
-[ "$1 $2 $3" = "compile-keymap --layout fr" ] || exit 1
-echo 'key <AD01> { [ a, A, ae, AE ] };'
-echo 'key <AD02> { [ z, Z ] };'
-echo 'key <AC01> { [ q, Q ] };'
-echo 'key <AD11> { [ dead_circumflex, dead_diaeresis ] };'
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     });
     daemon.signal("-USR1", "qwA[");
     assert_eq!(daemon.read("typed"), "azQ[");
@@ -628,5 +719,379 @@ fi"#
         daemon.signal("-USR1", "xyz");
         assert_eq!(daemon.read("typed"), "xzy");
         assert_eq!(daemon.read("switched"), switch);
+    }
+}
+
+#[test]
+fn xkb_preserves_altgr_and_shift_altgr_across_layouts() {
+    let daemon = Daemon::with_config(Some("primary='fr'\nlayouts=['fr','de']"));
+    daemon.signal("-USR1", "aaaæÆ");
+    assert_eq!(daemon.read("typed"), "qqq@Ω");
+}
+
+#[test]
+fn xkb_variant_uses_the_requested_keymap() {
+    let daemon = Daemon::with_config(Some("layouts=['en','ru(phonetic)']"));
+    daemon.signal("-USR1", "qwerty");
+    assert_eq!(daemon.read("typed"), "яверты");
+}
+
+#[test]
+fn missing_system_tables_still_allow_english_and_russian() {
+    let daemon = Daemon::ready(|dir| fs::create_dir(dir.join("empty-xkb")).unwrap());
+    daemon.signal("-USR1", "ghbdtn");
+    assert_eq!(daemon.read("typed"), "привет");
+}
+
+#[test]
+fn custom_table_beats_system_and_unmapped_levels_survive() {
+    let daemon = Daemon::ready(|dir| {
+        fs::write(dir.join("config.toml"), "primary='fr'\nlayouts=['fr','de']").unwrap();
+        fs::create_dir(dir.join("layouts")).unwrap();
+        fs::write(
+            dir.join("layouts/de.toml"),
+            include_str!("../layouts/ru.toml").replace("ru", "de"),
+        )
+        .unwrap();
+    });
+    daemon.signal("-USR1", "aaaæÆ");
+    assert_eq!(daemon.read("typed"), "йййæÆ");
+}
+
+#[test]
+fn reload_keeps_last_valid_config_and_resets_cycle() {
+    let daemon = Daemon::start();
+    let path = daemon.dir.join("config/layout-switcher/config.toml");
+    daemon.signal("-USR1", "xyz");
+    assert_eq!(daemon.read("typed"), "чня");
+    fs::write(&path, "layouts=['en','de']").unwrap();
+    daemon.signal("-USR1", "xyz");
+    assert_eq!(daemon.read("typed"), "xzy");
+    fs::write(&path, "layouts=[").unwrap();
+    daemon.signal("-HUP", "abc");
+    wait_for("reload error", || {
+        fs::read_to_string(daemon.dir.join("errors"))
+            .unwrap()
+            .contains("reload")
+    });
+    daemon.signal("-USR1", "yzz");
+    assert_eq!(daemon.read("typed"), "zyy");
+    fs::write(path, "layouts=['en','ru']").unwrap();
+    daemon.signal("-USR1", "ghbdtn");
+    assert_eq!(daemon.read("typed"), "привет");
+}
+
+#[test]
+fn cli_without_a_session() {
+    let run = |arg| {
+        Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+            .env_clear()
+            .arg(arg)
+            .output()
+            .unwrap()
+    };
+    let version = run("--version");
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap().trim(),
+        concat!("layout-switcher ", env!("CARGO_PKG_VERSION"))
+    );
+    let doctor = run("--doctor");
+    assert!(!doctor.status.success());
+    assert!(String::from_utf8(doctor.stdout)
+        .unwrap()
+        .contains("WAYLAND_DISPLAY"));
+    assert_eq!(run("--typo").status.code(), Some(2));
+}
+
+#[test]
+fn plasma_preserves_indices_and_gnome_only_reads_xkb_sources() {
+    for (backend, cmd, body) in [
+        (
+            "kde",
+            "busctl",
+            r#"case "$*" in
+"--user --json=short call org.kde.keyboard /Layouts org.kde.KeyboardLayouts getLayoutsList") echo '{"type":"a(sss)","data":[[["us","","English (US)"],["unknown","","Unknown"],["de","","German"]]]}' ;;
+*getLayout) echo '{"type":"u","data":[0]}' ;;
+*"setLayout u 2") echo '{"type":"b","data":[true]}'; : > switched ;;
+*) exit 1 ;;
+esac"#,
+        ),
+        (
+            "gnome",
+            "gsettings",
+            r#"[ "$*" = "get org.gnome.desktop.input-sources sources" ] || exit 1
+echo "[('xkb', 'us'), ('ibus', 'ru'), ('xkb', 'de'), ('xkb', 'us+dvorak')]" "#,
+        ),
+    ] {
+        let daemon = Daemon::ready(|dir| {
+            fs::write(
+                dir.join("config.toml"),
+                format!("[system]\nbackend='{backend}'"),
+            )
+            .unwrap();
+            let path = dir.join("../..").join(cmd);
+            fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        });
+        daemon.signal("-USR1", "xyz");
+        assert_eq!(daemon.read("typed"), "xzy");
+        if backend == "kde" {
+            daemon.read("switched");
+        } else {
+            daemon.signal("-USR1", "xyz");
+            assert_eq!(daemon.read("typed"), "qf;");
+        }
+    }
+}
+
+#[test]
+fn doctor_detects_desktop_without_creating_configuration() {
+    for (desktop, backend) in [("ubuntu:GNOME", "gnome"), ("KDE", "kde")] {
+        let home =
+            std::env::temp_dir().join(format!("layout-doctor-{}-{backend}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+            .env_clear()
+            .env("XDG_CONFIG_HOME", &home)
+            .env("XDG_CURRENT_DESKTOP", desktop)
+            .env("PATH", &home)
+            .arg("--doctor")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(report.contains(&format!("Backend {backend}")), "{report}");
+        assert!(report.contains("IPC error"));
+        assert!(!home.join("layout-switcher").exists());
+        fs::remove_dir(home).unwrap();
+    }
+}
+
+#[test]
+fn detect_words_typed_with_dead_keys() {
+    let daemon = Daemon::with_config(Some("layouts=['en','de']"));
+    daemon.signal("-USR1", "ééé");
+    assert_eq!(daemon.read("typed"), "=e=e=e");
+}
+
+fn command_in(daemon: &Daemon) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_layout-switcher"));
+    cmd.env_clear()
+        .current_dir(&daemon.dir)
+        .env("PATH", &daemon.dir)
+        .env("XDG_CONFIG_HOME", daemon.dir.join("config"));
+    cmd
+}
+
+#[test]
+fn offline_cli_preserves_unicode_and_honours_limits() {
+    use std::io::Write;
+    let daemon = Daemon::start();
+    let convert = |text: &str| {
+        let mut child = command_in(&daemon)
+            .args(["--convert", "en", "ru"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let output = convert("ghbdtn🦀\r\n");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, "привет🦀\r\n".as_bytes());
+    let long = convert("ghbdtn🦀\r\n!");
+    assert!(!long.status.success());
+    assert!(long.stdout.is_empty());
+    let list = command_in(&daemon).arg("--list-layouts").output().unwrap();
+    assert!(list.status.success());
+    let lines = String::from_utf8(list.stdout).unwrap();
+    for id in ["en", "ru", "fr", "us(dvorak)"] {
+        assert!(lines.lines().any(|l| l == id), "{id}");
+    }
+    let check = || command_in(&daemon).arg("--check-config").output().unwrap();
+    assert!(check().status.success());
+    for bad in [
+        "layouts=['en','ru','no-such-layout']",
+        "[system]\nterminal_paste='invalid'",
+        "[tuning]\npatse=true",
+    ] {
+        fs::write(daemon.dir.join("config/layout-switcher/config.toml"), bad).unwrap();
+        assert!(!check().status.success(), "{bad}");
+    }
+}
+
+#[test]
+fn once_writes_once_and_returns_failure_for_empty_selection() {
+    let daemon = Daemon::start();
+    let once = |text: &str| {
+        fs::write(daemon.dir.join("selection"), text).unwrap();
+        command_in(&daemon)
+            .env("WAYLAND_DISPLAY", "test")
+            .arg("--once")
+            .output()
+            .unwrap()
+    };
+    assert!(once("ghbdtn").status.success());
+    assert_eq!(daemon.read("typed"), "привет");
+    assert!(!once("").status.success());
+    assert!(!daemon.dir.join("typed").exists());
+}
+
+#[test]
+fn second_daemon_refuses_same_display_and_releases_lock_on_exit() {
+    let mut daemon = Daemon::start();
+    let launch = || {
+        command_in(&daemon)
+            .env("WAYLAND_DISPLAY", "test")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut second = launch();
+    wait_for("duplicate exit", || second.try_wait().unwrap().is_some());
+    let result = second.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    assert_eq!(result.status.code(), Some(73));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("already running"));
+    daemon.child.kill().unwrap();
+    daemon.child.wait().unwrap();
+    let replacement = command_in(&daemon)
+        .env("WAYLAND_DISPLAY", "test")
+        .spawn()
+        .unwrap();
+    let status = format!("/proc/{}/status", replacement.id());
+    wait_for("replacement signal handler", || {
+        fs::read_to_string(&status)
+            .unwrap()
+            .lines()
+            .find_map(|s| s.strip_prefix("SigCgt:"))
+            .and_then(|s| u64::from_str_radix(s.trim(), 16).ok())
+            .is_some_and(|mask| mask & 512 != 0)
+    });
+    daemon.child = replacement;
+    daemon.signal("-USR1", "xyz");
+    assert_eq!(daemon.read("typed"), "чня");
+}
+
+#[test]
+fn megabyte_mixed_selection_is_bounded_without_losing_bytes() {
+    let daemon = Daemon::with_config(None);
+    let raw = "ghbdtn Привет 中文 🧑‍💻 e\u{301}\n";
+    let expected = "привет Привет 中文 🧑‍💻 у\u{301}\n";
+    let input = format!("{raw}{}", "a".repeat(1048576 - raw.len()));
+    daemon.signal("-USR1", &input);
+    assert_eq!(
+        daemon.read("typed"),
+        format!("{expected}{}", "ф".repeat(1048576 - raw.len()))
+    );
+}
+
+#[test]
+fn legacy_configs_are_used_without_rewriting() {
+    for raw in [
+        include_str!("fixtures/1.0.toml"),
+        include_str!("fixtures/1.1.toml"),
+    ] {
+        let daemon = Daemon::with_config(Some(raw));
+        assert!(command_in(&daemon)
+            .arg("--check-config")
+            .output()
+            .unwrap()
+            .status
+            .success());
+        daemon.signal("-USR1", "ghbdtn");
+        assert_eq!(daemon.read("typed"), "привет");
+        assert_eq!(
+            fs::read_to_string(daemon.dir.join("config/layout-switcher/config.toml")).unwrap(),
+            raw
+        );
+    }
+}
+
+#[test]
+fn focus_exclusions_need_a_known_app_and_allow_unlisted_windows() {
+    for (backend, tool, query, reply) in [
+        (
+            "sway",
+            "swaymsg",
+            "-r -t get_tree",
+            r#"{"nodes":[{"id":1,"focused":false,"app_id":"safe"}],"floating_nodes":[{"id":2,"focused":true,"app_id":"APP"}]}"#,
+        ),
+        (
+            "hyprland",
+            "hyprctl",
+            "-j activewindow",
+            r#"{"address":"0x33","class":"APP"}"#,
+        ),
+    ] {
+        let daemon = Daemon::start();
+        let cmd = daemon.dir.join(tool);
+        fs::write(
+            &cmd,
+            format!("#!/bin/sh\n[ \"$*\" = '{query}' ] || exit 1\n/bin/cat window\n"),
+        )
+        .unwrap();
+        fs::set_permissions(cmd, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(daemon.dir.join("selection"), "ghbdtn").unwrap();
+        fs::write(
+            daemon.dir.join("config/layout-switcher/config.toml"),
+            format!("[system]\nbackend='{backend}'\nexclude_apps=['secret']"),
+        )
+        .unwrap();
+        for (app, runtime, allowed) in [
+            ("secret", true, false),
+            ("", true, false),
+            ("editor", false, false),
+            ("editor", true, true),
+        ] {
+            fs::write(daemon.dir.join("window"), reply.replace("APP", app)).unwrap();
+            let mut cmd = command_in(&daemon);
+            if runtime {
+                cmd.env("XDG_RUNTIME_DIR", &daemon.dir);
+            }
+            let output = cmd
+                .env("WAYLAND_DISPLAY", "test")
+                .arg("--once")
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.success(),
+                allowed,
+                "{backend} {app} {:?}",
+                output.stderr
+            );
+            if allowed {
+                assert_eq!(daemon.read("typed"), "привет");
+            } else {
+                assert!(!daemon.dir.join("typed").exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn help_describes_offline_commands() {
+    let out = Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+        .env_clear()
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8(out.stdout).unwrap();
+    for option in [
+        "--convert FROM TO",
+        "--once",
+        "--check-config",
+        "--list-layouts",
+    ] {
+        assert!(help.contains(option));
     }
 }
