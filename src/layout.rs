@@ -10,7 +10,7 @@ struct LayoutData {
 }
 
 struct Layout {
-    keys: Vec<char>,
+    keys: Vec<Option<char>>,
     char_to_idx: HashMap<char, usize>,
 }
 
@@ -19,14 +19,11 @@ pub struct LayoutRegistry {
 }
 
 impl LayoutRegistry {
-    pub fn load(active_names: &[String]) -> Self {
+    pub fn load() -> Self {
         let mut registry = Self::builtins();
         if let Some(dir) = crate::config::config_dir() {
             registry.load_custom(&dir.join("layouts"));
         }
-        registry
-            .layouts
-            .retain(|name, _| active_names.contains(name));
         registry
     }
 
@@ -85,20 +82,45 @@ impl LayoutRegistry {
     }
 
     fn add_layout(&mut self, data: LayoutData) -> Result<(), String> {
-        let keys: Vec<char> = data.keys.chars().collect();
+        let keys: Vec<_> = data.keys.chars().map(Some).collect();
         if data.name.trim().is_empty() {
             return Err("empty layout name".into());
         }
         if keys.len() != 94 {
             return Err(format!("expected 94 keys, found {}", keys.len()));
         }
+        self.insert(data.name, keys);
+        Ok(())
+    }
+
+    pub fn ensure(&mut self, id: &str) -> bool {
+        if self.contains(id) {
+            return true;
+        }
+        if crate::xkb::code(id) != Some(id) {
+            return false;
+        }
+        match crate::xkb::compile(id) {
+            Ok(keys) => {
+                self.insert(id.to_owned(), keys);
+                true
+            }
+            Err(e) => {
+                eprintln!("cannot load XKB layout {id}: {e}");
+                false
+            }
+        }
+    }
+
+    fn insert(&mut self, name: String, keys: Vec<Option<char>>) {
         let mut char_to_idx = HashMap::new();
         for (idx, &c) in keys.iter().enumerate() {
             // Some layouts map multiple physical keys to the same character.
-            char_to_idx.entry(c).or_insert(idx);
+            if let Some(c) = c {
+                char_to_idx.entry(c).or_insert(idx);
+            }
         }
-        self.layouts.insert(data.name, Layout { keys, char_to_idx });
-        Ok(())
+        self.layouts.insert(name, Layout { keys, char_to_idx });
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -110,16 +132,32 @@ impl LayoutRegistry {
         let to = self.layouts.get(to_name)?;
         Some(
             text.chars()
-                .map(|c| from.char_to_idx.get(&c).map_or(c, |&idx| to.keys[idx]))
+                .map(|c| {
+                    from.char_to_idx
+                        .get(&c)
+                        .and_then(|&idx| to.keys[idx])
+                        .unwrap_or(c)
+                })
                 .collect(),
         )
     }
 
-    pub fn detect_source(
+    #[cfg(test)]
+    fn detect_source(
         &self,
         text: &str,
         active_names: &[String],
         min_hits: usize,
+    ) -> Option<String> {
+        self.detect_with_hint(text, active_names, min_hits, None)
+    }
+
+    pub fn detect_with_hint(
+        &self,
+        text: &str,
+        active_names: &[String],
+        min_hits: usize,
+        active: Option<&str>,
     ) -> Option<String> {
         let mut best_name = None;
         let mut max_hits = 0;
@@ -149,7 +187,7 @@ impl LayoutRegistry {
                 }
                 hits += 1;
             }
-            if hits > max_hits {
+            if hits > max_hits || (hits > 0 && hits == max_hits && Some(name.as_str()) == active) {
                 max_hits = hits;
                 best_name = Some(name);
             }
@@ -236,6 +274,19 @@ mod tests {
         assert_eq!(
             registry.translate_between("xyz", "en", "de").as_deref(),
             Some("xzy")
+        );
+    }
+
+    #[test]
+    fn active_layout_cannot_match_punctuation_or_override_a_marker() {
+        let registry = LayoutRegistry::builtins();
+        let names = ["en".into(), "de".into()];
+        assert_eq!(registry.detect_with_hint("?!", &names, 0, Some("de")), None);
+        assert_eq!(
+            registry
+                .detect_with_hint("ß", &names, 100, Some("en"))
+                .as_deref(),
+            Some("de")
         );
     }
 

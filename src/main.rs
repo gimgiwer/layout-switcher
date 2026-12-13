@@ -1,17 +1,22 @@
+mod cli;
+mod compositor;
 mod config;
 mod layout;
 mod wayland;
+mod xkb;
 
 use std::time::{Duration, Instant};
 
 use signal_hook::consts::{SIGUSR1, SIGUSR2};
 use signal_hook::iterator::Signals;
 
+use compositor::Keyboard;
 use config::Config;
 use layout::LayoutRegistry;
 
 #[derive(Default)]
 struct State {
+    layouts: Vec<String>,
     last_text: String,
     last_translation: String,
     last_time: Option<Instant>,
@@ -47,7 +52,7 @@ fn collapse_newlines(text: &str) -> String {
     out
 }
 
-fn process(collapse: bool, config: &Config, registry: &LayoutRegistry, state: &mut State) {
+fn process(collapse: bool, config: &Config, registry: &mut LayoutRegistry, state: &mut State) {
     let raw = match wayland::selection(config.tuning.max_selection_bytes) {
         Ok(text) => text,
         Err(e) => {
@@ -67,10 +72,21 @@ fn process(collapse: bool, config: &Config, registry: &LayoutRegistry, state: &m
         return;
     }
 
-    let now = Instant::now();
-    let is_cycle = state.is_cycle(&raw, now);
-
-    let targets = &config.layouts;
+    let keyboard = Keyboard::query(&config.system, registry).unwrap_or_else(|error| {
+        eprintln!("using configured layouts: {error}");
+        None
+    });
+    let synced = keyboard
+        .as_ref()
+        .filter(|_| config.system.sync_layouts)
+        .and_then(Keyboard::layouts);
+    let targets = synced.as_ref().unwrap_or(&config.layouts);
+    let primary = if targets.contains(&config.primary) {
+        &config.primary
+    } else {
+        &targets[0]
+    };
+    let is_cycle = state.layouts == *targets && state.is_cycle(&raw, Instant::now());
     let (source, target_idx, original) = if is_cycle {
         let Some(source) = state.detected_source.as_ref() else {
             return;
@@ -81,18 +97,22 @@ fn process(collapse: bool, config: &Config, registry: &LayoutRegistry, state: &m
             state.last_text.as_str(),
         )
     } else {
-        let Some(source) = registry.detect_source(&raw, targets, config.tuning.min_letter_hits)
-        else {
+        let Some(source) = registry.detect_with_hint(
+            &raw,
+            targets,
+            config.tuning.min_letter_hits,
+            keyboard.as_ref().and_then(Keyboard::active),
+        ) else {
             eprintln!("could not detect source layout, skipping");
             return;
         };
         let idx = targets
             .iter()
             .position(|name| {
-                if source == config.primary {
+                if &source == primary {
                     name != &source
                 } else {
-                    name == &config.primary
+                    name == primary
                 }
             })
             .expect("validated primary and secondary");
@@ -107,7 +127,13 @@ fn process(collapse: bool, config: &Config, registry: &LayoutRegistry, state: &m
         eprintln!("could not type translation: {e}");
         return;
     }
+    if let Some(keyboard) = keyboard.filter(|_| config.system.switch_after_replace) {
+        if let Err(e) = keyboard.switch(target) {
+            eprintln!("could not switch to {target}: {e}");
+        }
+    }
     if !is_cycle {
+        state.layouts.clone_from(targets);
         state.last_text = raw;
     }
     state.detected_source = Some(source);
@@ -123,14 +149,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut config = Config::load()?;
-    let registry = LayoutRegistry::load(&config.layouts);
+    let mut registry = LayoutRegistry::load();
+    for name in &config.layouts {
+        registry.ensure(name);
+    }
     config.validate(&registry)?;
     let mut state = State::default();
 
     let mut signals = Signals::new([SIGUSR1, SIGUSR2]).expect("can't install signal handlers");
 
     for sig in signals.forever() {
-        process(sig == SIGUSR2, &config, &registry, &mut state);
+        process(sig == SIGUSR2, &config, &mut registry, &mut state);
     }
     Ok(())
 }

@@ -102,8 +102,13 @@ if [ -f typed ]; then : > duplicate; fi
             fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let child = Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
-            .env_clear()
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_layout-switcher"));
+        cmd.env_clear();
+        let socket = config_dir.join("niri.sock");
+        if socket.exists() {
+            cmd.env("NIRI_SOCKET", socket);
+        }
+        let child = cmd
             .current_dir(&dir)
             .env("PATH", &dir)
             .env("XDG_CONFIG_HOME", dir.join("config"))
@@ -338,4 +343,290 @@ fn missing_wtype_never_touches_the_clipboard() {
     });
     assert!(!daemon.dir.join("copied").exists());
     assert_eq!(daemon.read("clipboard"), "old");
+}
+
+mod niri {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    fn setup(config: Option<&str>) -> (Daemon, UnixListener) {
+        let mut listener = None;
+        let daemon = Daemon::ready(|dir| {
+            listener = Some(UnixListener::bind(dir.join("niri.sock")).unwrap());
+            if let Some(text) = config {
+                fs::write(dir.join("config.toml"), text).unwrap();
+            }
+        });
+        let socket = listener.unwrap();
+        socket.set_nonblocking(true).unwrap();
+        (daemon, socket)
+    }
+
+    fn exchange(listener: &UnixListener, expected: &str, response: &str) {
+        let mut connection = None;
+        wait_for(expected, || {
+            connection = listener.accept().ok();
+            connection.is_some()
+        });
+        let (mut socket, _) = connection.unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut request = String::new();
+        BufReader::new(&socket).read_line(&mut request).unwrap();
+        assert_eq!(request.trim(), expected);
+        writeln!(socket, "{response}").unwrap();
+    }
+
+    const QUERY: &str = r#""KeyboardLayouts""#;
+
+    #[test]
+    fn refreshes_layouts_keeps_indices_and_breaks_a_stale_cycle() {
+        let (daemon, socket) = setup(None);
+        daemon.signal("-USR1", "xyz");
+        exchange(
+            &socket,
+            QUERY,
+            r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","Unknown","Russian"],"current_idx":0}}}"#,
+        );
+        assert_eq!(daemon.read("typed"), "чня");
+        exchange(
+            &socket,
+            r#"{"Action":{"SwitchLayout":{"layout":{"Index":2}}}}"#,
+            r#"{"Ok":"Handled"}"#,
+        );
+        daemon.signal("-USR1", "xyz");
+        exchange(
+            &socket,
+            QUERY,
+            r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","German"],"current_idx":0}}}"#,
+        );
+        assert_eq!(daemon.read("typed"), "xzy");
+        exchange(
+            &socket,
+            r#"{"Action":{"SwitchLayout":{"layout":{"Index":1}}}}"#,
+            r#"{"Ok":"Handled"}"#,
+        );
+    }
+
+    #[test]
+    fn active_layout_only_breaks_ties_and_switch_can_be_disabled() {
+        let (daemon, socket) = setup(Some(
+            "primary='en'\nlayouts=['en','ru']\n[system]\nswitch_after_replace=false",
+        ));
+        let reply = r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","Russian","German"],"current_idx":2}}}"#;
+        daemon.signal("-USR1", "xyz");
+        exchange(&socket, QUERY, reply);
+        assert_eq!(daemon.read("typed"), "xzy");
+        daemon.signal("-USR1", "привет");
+        exchange(&socket, QUERY, reply);
+        assert_eq!(daemon.read("typed"), "ghbdtn");
+    }
+
+    #[test]
+    fn old_default_and_explicit_sync_follow_the_compositor() {
+        for cfg in [
+            "primary='en'\nlayouts=['en','ru']",
+            "primary='en'\nlayouts=['en','ru','de']\n[system]\nsync_layouts=true",
+        ] {
+            let (daemon, socket) = setup(Some(cfg));
+            daemon.signal("-USR1", "xyz");
+            exchange(
+                &socket,
+                QUERY,
+                r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","German"],"current_idx":0}}}"#,
+            );
+            assert_eq!(daemon.read("typed"), "xzy");
+            exchange(
+                &socket,
+                r#"{"Action":{"SwitchLayout":{"layout":{"Index":1}}}}"#,
+                r#"{"Ok":"Handled"}"#,
+            );
+            daemon.signal("-USR1", "xzy");
+            exchange(
+                &socket,
+                QUERY,
+                r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","German"],"current_idx":0}}}"#,
+            );
+            assert_eq!(daemon.read("typed"), "xyz");
+            assert_eq!(daemon.read("errors"), "");
+        }
+    }
+
+    #[test]
+    fn resolves_xkb_display_names_and_skips_compilation_when_sync_is_off() {
+        for sync in [true, false] {
+            let (daemon, socket) = setup(Some(&format!(
+                "[system]\nsync_layouts={sync}\nswitch_after_replace=false"
+            )));
+            let path = daemon.dir.join("xkbcli");
+            fs::write(
+                &path,
+                r#"#!/bin/sh
+[ "$1 $2 $3" = "compile-keymap --layout fr" ] || exit 1
+: > compiled
+echo 'key <AD01> { [ a, A ] };'
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            daemon.signal("-USR1", "qqq");
+            exchange(
+                &socket,
+                QUERY,
+                r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","French"],"current_idx":0}}}"#,
+            );
+            assert_eq!(daemon.read("typed"), if sync { "aaa" } else { "ййй" });
+            assert_eq!(daemon.dir.join("compiled").exists(), sync);
+        }
+    }
+
+    #[test]
+    fn manual_mode_does_not_contact_niri() {
+        let (daemon, socket) = setup(Some("[system]\nbackend='manual'"));
+        daemon.signal("-USR1", "ghbdtn");
+        assert_eq!(daemon.read("typed"), "привет");
+        assert_eq!(
+            socket.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn legacy_custom_order_and_explicit_sync_opt_out_are_preserved() {
+        for system in ["", "\n[system]\nsync_layouts=false"] {
+            let (daemon, socket) = setup(Some(&format!(
+                "primary='en'\nlayouts=['en','de','ru']{system}"
+            )));
+            daemon.signal("-USR1", "xyz");
+            exchange(
+                &socket,
+                QUERY,
+                r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","Russian","German"],"current_idx":0}}}"#,
+            );
+            assert_eq!(daemon.read("typed"), "xzy");
+            exchange(
+                &socket,
+                r#"{"Action":{"SwitchLayout":{"layout":{"Index":2}}}}"#,
+                r#"{"Ok":"Handled"}"#,
+            );
+        }
+    }
+
+    #[test]
+    fn custom_display_names_take_priority_over_xkb() {
+        let mut listener = None;
+        let daemon = Daemon::ready(|dir| {
+            listener = Some(UnixListener::bind(dir.join("niri.sock")).unwrap());
+            fs::create_dir(dir.join("layouts")).unwrap();
+            fs::write(
+                dir.join("layouts/test.toml"),
+                include_str!("../layouts/de.toml").replace("de", "Example"),
+            )
+            .unwrap();
+        });
+        let socket = listener.unwrap();
+        socket.set_nonblocking(true).unwrap();
+        daemon.signal("-USR1", "xyz");
+        exchange(
+            &socket,
+            QUERY,
+            r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","Example"],"current_idx":0}}}"#,
+        );
+        assert_eq!(daemon.read("typed"), "xzy");
+        exchange(
+            &socket,
+            r#"{"Action":{"SwitchLayout":{"layout":{"Index":1}}}}"#,
+            r#"{"Ok":"Handled"}"#,
+        );
+    }
+
+    #[test]
+    fn failed_input_never_switches_and_broken_ipc_falls_back() {
+        let (daemon, socket) = setup(None);
+        fs::write(daemon.dir.join("fail"), "").unwrap();
+        daemon.signal("-USR1", "xyz");
+        exchange(
+            &socket,
+            QUERY,
+            r#"{"Ok":{"KeyboardLayouts":{"names":["English (US)","German"],"current_idx":0}}}"#,
+        );
+        assert_eq!(daemon.read("failed"), "xzy");
+        fs::remove_file(daemon.dir.join("fail")).unwrap();
+        daemon.signal("-USR1", "ghbdtn");
+        exchange(&socket, QUERY, r#"{"Err":"not available"}"#);
+        assert_eq!(daemon.read("typed"), "привет");
+    }
+}
+
+#[test]
+fn xkb_layout_uses_physical_keys_and_shift() {
+    let daemon = Daemon::ready(|dir| {
+        fs::write(dir.join("config.toml"), "layouts=['en','fr']").unwrap();
+        let path = dir.parent().unwrap().parent().unwrap().join("xkbcli");
+        fs::write(
+            &path,
+            r#"#!/bin/sh
+[ "$1 $2 $3" = "compile-keymap --layout fr" ] || exit 1
+echo 'key <AD01> { [ a, A, ae, AE ] };'
+echo 'key <AD02> { [ z, Z ] };'
+echo 'key <AC01> { [ q, Q ] };'
+echo 'key <AD11> { [ dead_circumflex, dead_diaeresis ] };'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    });
+    daemon.signal("-USR1", "qwA[");
+    assert_eq!(daemon.read("typed"), "azQ[");
+}
+
+#[test]
+fn sway_and_hyprland_switch_the_selected_keyboard() {
+    for (backend, cli, query, reply, switch, result) in [
+        (
+            "sway",
+            "swaymsg",
+            "-r -t get_inputs",
+            r#"[{"type":"keyboard","identifier":"1:1:kbd","xkb_layout_names":["English (US)","German"],"xkb_active_layout_index":0}]"#,
+            "-r input 1:1:kbd xkb_switch_layout 1",
+            r#"[{"success":true}]"#,
+        ),
+        (
+            "hyprland",
+            "hyprctl",
+            "-j devices",
+            r#"{"keyboards":[{"name":"at-keyboard","main":true,"layout":"us,de","variant":"","active_keymap":"English (US)"}]}"#,
+            "switchxkblayout at-keyboard 1",
+            "ok",
+        ),
+    ] {
+        let daemon = Daemon::ready(|dir| {
+            fs::write(
+                dir.join("config.toml"),
+                format!("[system]\nbackend='{backend}'"),
+            )
+            .unwrap();
+            let path = dir.parent().unwrap().parent().unwrap().join(cli);
+            fs::write(
+                &path,
+                format!(
+                    r#"#!/bin/sh
+if [ "$*" = "{query}" ]; then
+    echo '{reply}'
+else
+    printf '%s' "$*" > pending-switch
+    /bin/mv pending-switch switched
+    echo '{result}'
+fi"#
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        });
+        daemon.signal("-USR1", "xyz");
+        assert_eq!(daemon.read("typed"), "xzy");
+        assert_eq!(daemon.read("switched"), switch);
+    }
 }

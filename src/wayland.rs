@@ -49,7 +49,11 @@ fn run<T: Send + 'static, F: FnOnce() -> io::Result<T> + Send + 'static>(
 }
 
 fn read(args: &[&str], limit: usize) -> io::Result<String> {
-    let mut command = Command::new("wl-paste");
+    capture("wl-paste", args, limit)
+}
+
+pub fn capture(program: &str, args: &[&str], limit: usize) -> io::Result<String> {
+    let mut command = Command::new(program);
     command.args(args).stdout(Stdio::piped());
     run(command, READ_TIMEOUT, |child| {
         let stdout = child.stdout.take().unwrap();
@@ -61,7 +65,7 @@ fn read(args: &[&str], limit: usize) -> io::Result<String> {
             if bytes.len() > limit {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "clipboard data too large",
+                    "command output too large",
                 ));
             }
             String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))

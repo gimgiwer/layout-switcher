@@ -3,10 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::{env, fs, io, path::PathBuf};
 
 #[derive(Deserialize, Serialize)]
+#[serde(default)]
 pub struct Config {
+    pub system: System,
     pub primary: String,
     pub layouts: Vec<String>,
-    #[serde(default)]
     pub tuning: Tuning,
 }
 
@@ -16,6 +17,53 @@ pub struct Tuning {
     pub min_letter_hits: usize,
     pub max_selection_bytes: usize,
     pub clipboard_delay_ms: u64,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    #[default]
+    Auto,
+    Niri,
+    Sway,
+    Hyprland,
+    Manual,
+}
+
+impl Backend {
+    pub fn resolve(&self) -> Option<&'static str> {
+        match self {
+            Self::Auto => [
+                ("NIRI_SOCKET", "niri"),
+                ("SWAYSOCK", "sway"),
+                ("HYPRLAND_INSTANCE_SIGNATURE", "hyprland"),
+            ]
+            .into_iter()
+            .find_map(|(var, name)| env::var_os(var).filter(|s| !s.is_empty()).map(|_| name)),
+            Self::Manual => None,
+            Self::Niri => Some("niri"),
+            Self::Sway => Some("sway"),
+            Self::Hyprland => Some("hyprland"),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
+pub struct System {
+    pub backend: Backend,
+    pub sync_layouts: bool,
+    pub switch_after_replace: bool,
+}
+
+impl Default for System {
+    fn default() -> Self {
+        Self {
+            backend: Backend::Auto,
+            sync_layouts: true,
+            switch_after_replace: true,
+        }
+    }
 }
 
 impl Default for Tuning {
@@ -31,6 +79,7 @@ impl Default for Tuning {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            system: System::default(),
             primary: "en".into(),
             layouts: vec!["en".into(), "ru".into()],
             tuning: Tuning::default(),
@@ -44,7 +93,17 @@ impl Config {
         let path = dir.join("config.toml");
         let mut config: Self = match fs::read_to_string(&path) {
             Ok(content) => {
-                toml::from_str(&content).map_err(|e| format!("{}: {e}", path.display()))?
+                let table: toml::Table =
+                    toml::from_str(&content).map_err(|e| format!("{}: {e}", path.display()))?;
+                let legacy = !table.contains_key("system");
+                let mut parsed: Self = table
+                    .try_into()
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                // Keep an existing custom cycle until the user opts into system layouts.
+                if legacy && parsed.layouts != Self::default().layouts {
+                    parsed.system.sync_layouts = false;
+                }
+                parsed
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let config = Self::default();
