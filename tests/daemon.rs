@@ -41,7 +41,7 @@ clipboard_delay_ms = 1
             std::thread::current().id()
         ));
         fs::create_dir(&dir).unwrap();
-        let config_dir = dir.join("config/layout-switcher");
+        let config_dir = dir.join("config/wayfix");
         fs::create_dir_all(&config_dir).unwrap();
         setup(&config_dir);
         for (name, body) in [
@@ -102,7 +102,7 @@ if [ -f typed ]; then : > duplicate; fi
             fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_layout-switcher"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_wayfix"));
         cmd.env_clear();
         if config_dir.join("empty-xkb").exists() {
             cmd.env("XKB_CONFIG_ROOT", config_dir.join("empty-xkb"));
@@ -195,7 +195,7 @@ fn retry_after_failure_then_cycle_from_original() {
 fn first_launch_creates_a_working_default_pair() {
     let daemon = Daemon::with_config(None);
     assert_eq!(daemon.read("errors"), "");
-    let file = fs::read_to_string(daemon.dir.join("config/layout-switcher/config.toml")).unwrap();
+    let file = fs::read_to_string(daemon.dir.join("config/wayfix/config.toml")).unwrap();
     let config: toml::Value = toml::from_str(&file).unwrap();
     assert_eq!(config["primary"].as_str(), Some("en"));
     assert_eq!(config["layouts"].as_array().unwrap().len(), 2);
@@ -322,7 +322,7 @@ fn invalid_configuration_stops_startup_and_preserves_the_file() {
         let errors = daemon.read("errors");
         assert!(errors.contains(reason), "{errors}");
         assert_eq!(
-            fs::read(daemon.dir.join("config/layout-switcher/config.toml")).unwrap(),
+            fs::read(daemon.dir.join("config/wayfix/config.toml")).unwrap(),
             config
         );
     }
@@ -331,7 +331,7 @@ fn invalid_configuration_stops_startup_and_preserves_the_file() {
 #[test]
 fn bad_layout_directory_reports_path_and_keeps_builtins() {
     let daemon = Daemon::ready(|dir| fs::write(dir.join("layouts"), "not a directory").unwrap());
-    assert!(daemon.read("errors").contains("layout-switcher/layouts"));
+    assert!(daemon.read("errors").contains("wayfix/layouts"));
     daemon.signal("-USR1", "ghbdtn");
     assert_eq!(daemon.read("typed"), "привет");
 }
@@ -420,7 +420,7 @@ mod niri {
             ("ctrl-shift-v", "-M ctrl -M shift -k v -m shift -m ctrl"),
             ("ctrl-v", "-M ctrl -k v -m ctrl"),
         ] {
-            fs::write(daemon.dir.join("config/layout-switcher/config.toml"),format!("[system]\nterminal_apps=['custom']\nterminal_paste='{setting}'\nswitch_after_replace=false\n[tuning]\npaste=true\nclipboard_delay_ms=2")).unwrap();
+            fs::write(daemon.dir.join("config/wayfix/config.toml"),format!("[system]\nterminal_apps=['custom']\nterminal_paste='{setting}'\nswitch_after_replace=false\n[tuning]\npaste=true\nclipboard_delay_ms=2")).unwrap();
             let app = r#"{"Ok":{"FocusedWindow":{"id":8,"app_id":"Custom"}}}"#;
             daemon.signal("-USR1", "ghbdtn");
             exchange(&socket, window, app);
@@ -761,7 +761,7 @@ fn custom_table_beats_system_and_unmapped_levels_survive() {
 #[test]
 fn reload_keeps_last_valid_config_and_resets_cycle() {
     let daemon = Daemon::start();
-    let path = daemon.dir.join("config/layout-switcher/config.toml");
+    let path = daemon.dir.join("config/wayfix/config.toml");
     daemon.signal("-USR1", "xyz");
     assert_eq!(daemon.read("typed"), "чня");
     fs::write(&path, "layouts=['en','de']").unwrap();
@@ -784,7 +784,7 @@ fn reload_keeps_last_valid_config_and_resets_cycle() {
 #[test]
 fn cli_without_a_session() {
     let run = |arg| {
-        Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+        Command::new(env!("CARGO_BIN_EXE_wayfix"))
             .env_clear()
             .arg(arg)
             .output()
@@ -794,7 +794,7 @@ fn cli_without_a_session() {
     assert!(version.status.success());
     assert_eq!(
         String::from_utf8(version.stdout).unwrap().trim(),
-        concat!("layout-switcher ", env!("CARGO_PKG_VERSION"))
+        concat!("wayfix ", env!("CARGO_PKG_VERSION"))
     );
     let doctor = run("--doctor");
     assert!(!doctor.status.success());
@@ -851,7 +851,7 @@ fn doctor_detects_desktop_without_creating_configuration() {
         let home =
             std::env::temp_dir().join(format!("layout-doctor-{}-{backend}", std::process::id()));
         fs::create_dir(&home).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+        let output = Command::new(env!("CARGO_BIN_EXE_wayfix"))
             .env_clear()
             .env("XDG_CONFIG_HOME", &home)
             .env("XDG_CURRENT_DESKTOP", desktop)
@@ -863,7 +863,7 @@ fn doctor_detects_desktop_without_creating_configuration() {
         let report = String::from_utf8(output.stdout).unwrap();
         assert!(report.contains(&format!("Backend {backend}")), "{report}");
         assert!(report.contains("IPC error"));
-        assert!(!home.join("layout-switcher").exists());
+        assert!(!home.join("wayfix").exists());
         fs::remove_dir(home).unwrap();
     }
 }
@@ -876,7 +876,7 @@ fn detect_words_typed_with_dead_keys() {
 }
 
 fn command_in(daemon: &Daemon) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_layout-switcher"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wayfix"));
     cmd.env_clear()
         .current_dir(&daemon.dir)
         .env("PATH", &daemon.dir)
@@ -923,7 +923,7 @@ fn offline_cli_preserves_unicode_and_honours_limits() {
         "[system]\nterminal_paste='invalid'",
         "[tuning]\npatse=true",
     ] {
-        fs::write(daemon.dir.join("config/layout-switcher/config.toml"), bad).unwrap();
+        fs::write(daemon.dir.join("config/wayfix/config.toml"), bad).unwrap();
         assert!(!check().status.success(), "{bad}");
     }
 }
@@ -1010,7 +1010,7 @@ fn legacy_configs_are_used_without_rewriting() {
         daemon.signal("-USR1", "ghbdtn");
         assert_eq!(daemon.read("typed"), "привет");
         assert_eq!(
-            fs::read_to_string(daemon.dir.join("config/layout-switcher/config.toml")).unwrap(),
+            fs::read_to_string(daemon.dir.join("config/wayfix/config.toml")).unwrap(),
             raw
         );
     }
@@ -1042,7 +1042,7 @@ fn focus_exclusions_need_a_known_app_and_allow_unlisted_windows() {
         fs::set_permissions(cmd, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(daemon.dir.join("selection"), "ghbdtn").unwrap();
         fs::write(
-            daemon.dir.join("config/layout-switcher/config.toml"),
+            daemon.dir.join("config/wayfix/config.toml"),
             format!("[system]\nbackend='{backend}'\nexclude_apps=['secret']"),
         )
         .unwrap();
@@ -1079,7 +1079,7 @@ fn focus_exclusions_need_a_known_app_and_allow_unlisted_windows() {
 
 #[test]
 fn help_describes_offline_commands() {
-    let out = Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+    let out = Command::new(env!("CARGO_BIN_EXE_wayfix"))
         .env_clear()
         .arg("--help")
         .output()
@@ -1109,7 +1109,7 @@ fn word_and_undo_refuse_terminal_input() {
     )
     .unwrap();
     fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
-    let runtime = daemon.dir.join("config/layout-switcher/runtime");
+    let runtime = daemon.dir.join("config/wayfix/runtime");
     wait_for("daemon socket", || {
         fs::read_dir(&runtime)
             .unwrap()
@@ -1117,7 +1117,7 @@ fn word_and_undo_refuse_terminal_input() {
             .any(|entry| entry.path().extension().is_some_and(|ext| ext == "sock"))
     });
     for command in ["--word", "--undo"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+        let output = Command::new(env!("CARGO_BIN_EXE_wayfix"))
             .env_clear()
             .env("XDG_RUNTIME_DIR", &runtime)
             .env("WAYLAND_DISPLAY", "test")
@@ -1138,12 +1138,12 @@ fn word_and_undo_refuse_terminal_input() {
 #[test]
 fn daemon_commands_share_the_signal_path_and_notifications_are_opt_in() {
     let daemon = Daemon::ready(|dir| fs::create_dir(dir.join("runtime")).unwrap());
-    let config = daemon.dir.join("config/layout-switcher");
+    let config = daemon.dir.join("config/wayfix");
     let tool = daemon.dir.join("notify-send");
     fs::write(&tool, "#!/bin/sh\nprintf '%s' \"$*\" > notice\n").unwrap();
     fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
     let run = |action: &str| {
-        Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+        Command::new(env!("CARGO_BIN_EXE_wayfix"))
             .env_clear()
             .env("XDG_RUNTIME_DIR", config.join("runtime"))
             .env("WAYLAND_DISPLAY", "test")
@@ -1170,4 +1170,32 @@ fn daemon_commands_share_the_signal_path_and_notifications_are_opt_in() {
     assert!(notice.contains("Cannot undo"));
     assert!(!notice.contains("ghbdtn"));
     assert!(!notice.contains("привет"));
+}
+
+#[test]
+fn wayfix_prefers_new_settings_and_falls_back_to_layout_switcher() {
+    let daemon = Daemon::start();
+    let root = daemon.dir.join("migration");
+    let old = root.join("layout-switcher");
+    let new = root.join("wayfix");
+    fs::create_dir_all(&old).unwrap();
+    let check = || {
+        command_in(&daemon)
+            .env("XDG_CONFIG_HOME", &root)
+            .arg("--check-config")
+            .output()
+            .unwrap()
+    };
+    fs::write(old.join("config.toml"), "invalid = [").unwrap();
+    let result = check();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("layout-switcher/config.toml"));
+    assert!(!new.exists());
+    fs::create_dir(&new).unwrap();
+    fs::write(new.join("config.toml"), include_str!("fixtures/1.1.toml")).unwrap();
+    assert!(check().status.success());
+    assert_eq!(
+        fs::read_to_string(old.join("config.toml")).unwrap(),
+        "invalid = ["
+    );
 }

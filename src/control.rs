@@ -39,7 +39,7 @@ fn socket() -> Result<PathBuf, Error> {
 
 pub fn send(command: u8) -> Result<(), Error> {
     let mut client = UnixStream::connect(socket()?)
-        .map_err(|e| format!("cannot reach layout-switcher on this display: {e}"))?;
+        .map_err(|e| format!("cannot reach wayfix on this display: {e}"))?;
     client.set_read_timeout(Some(Duration::from_secs(15)))?;
     client.write_all(&[command])?;
     let mut reply = [0];

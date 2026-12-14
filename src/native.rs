@@ -538,7 +538,7 @@ fn send_keys(map: String, codes: &[u32], modifiers: Option<u32>) -> io::Result<(
         .create_virtual_keyboard(&seat, &s.queue.handle(), ());
     s.end = Instant::now() + Duration::from_secs(10);
     let mut file = File::from(rustix::fs::memfd_create(
-        "layout-switcher",
+        "wayfix",
         rustix::fs::MemfdFlags::CLOEXEC,
     )?);
     file.write_all(map.as_bytes())?;

@@ -14,7 +14,7 @@ if [[ -n ${AUR_KEY_FILE:-} ]]; then
 	options+=(-i "$AUR_KEY_FILE" -o IdentitiesOnly=yes -o "UserKnownHostsFile=${AUR_HOST_FILE:?}")
 fi
 ssh "${options[@]}" "$host" list-repos >"$work/repos"
-grep -E '^[[:space:]]*layout-switcher[[:space:]]*$' "$work/repos"
+grep -E '^[[:space:]]*wayfix[[:space:]]*$' "$work/repos"
 if [[ $ACTION == check ]]; then
 	exit 0
 fi
@@ -26,7 +26,7 @@ if [[ $ACTION == sync || $ACTION == keywords ]]; then
 fi
 
 packages=()
-for pkg in layout-switcher layout-switcher-bin; do
+for pkg in wayfix wayfix-bin; do
 	if ! grep -Eq "^[[:space:]]*${pkg}[[:space:]]*$" "$work/repos"; then
 		echo "Skipping unmanaged package $pkg"
 		continue

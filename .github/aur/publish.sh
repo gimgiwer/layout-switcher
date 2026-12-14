@@ -10,7 +10,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "${work:?}"' EXIT
 pending=()
 
-for pkg in layout-switcher layout-switcher-bin; do
+for pkg in wayfix wayfix-bin; do
 	repo=$work/$pkg
 	previous=
 	git -c init.defaultBranch=master clone --single-branch "$remote/$pkg.git" "$repo"
@@ -24,8 +24,8 @@ for pkg in layout-switcher layout-switcher-bin; do
 	fi
 	grep -Fxq "pkgbase = $pkg" "$recipes/$pkg/.SRCINFO"
 	grep -Eq "^[[:space:]]+pkgver = ${version//./[.]}$" "$recipes/$pkg/.SRCINFO"
-	cp "$recipes/$pkg"/{PKGBUILD,.SRCINFO,layout-switcher.install} "$repo/"
-	git -C "$repo" add -- PKGBUILD .SRCINFO layout-switcher.install
+	cp "$recipes/$pkg"/{PKGBUILD,.SRCINFO,wayfix.install} "$repo/"
+	git -C "$repo" add -- PKGBUILD .SRCINFO wayfix.install
 	if git -C "$repo" diff --cached --quiet; then
 		continue
 	fi

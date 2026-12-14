@@ -43,10 +43,10 @@ jobs:
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          curl -fsSL --retry 3 -o "dist/layout-switcher-${tag#v}.tar.gz" \
+          curl -fsSL --retry 3 -o "dist/wayfix-${tag#v}.tar.gz" \
             "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$tag.tar.gz"
           for arch in x86_64 aarch64; do
-            file="layout-switcher-$tag-$arch-unknown-linux-musl.tar.gz"
+            file="wayfix-$tag-$arch-unknown-linux-musl.tar.gz"
             hash=$(jq -er --arg file "$file" '.assets[] | select(.name == $file) | .digest' release.json)
             [[ $hash =~ ^sha256:[a-f0-9]{64}$ ]]
             gh release download "$tag" --pattern "$file" --dir dist
@@ -64,7 +64,7 @@ jobs:
               runuser -u builder -- bash .github/aur/prepare.sh "$VERSION" /dist /dist/recipes
             '
           bash .github/aur/test-publish.sh "${TAG#v}" dist/recipes
-          tar -C dist/recipes -czf dist/aur.tar.gz layout-switcher layout-switcher-bin
+          tar -C dist/recipes -czf dist/aur.tar.gz wayfix wayfix-bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -124,7 +124,7 @@ jobs:
           export AUR_KEY_FILE="$key" AUR_HOST_FILE="$hosts"
           if [[ $ACTION == release ]]; then
             tar -xzf dist/aur.tar.gz -C dist
-            for pkg in layout-switcher layout-switcher-bin; do
+            for pkg in wayfix wayfix-bin; do
               bash .github/aur/description.sh "dist/$pkg"
             done
             bash .github/aur/publish.sh "${TAG#v}" dist ssh://aur@aur.archlinux.org

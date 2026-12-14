@@ -1,11 +1,11 @@
 # Maintainer: gimgiwer <gimgiwer@gmail.com>
 
-pkgname=layout-switcher
+pkgname=wayfix
 pkgver=@VERSION@
 pkgrel=1
 pkgdesc="Fix text typed in the wrong keyboard layout on Wayland with a single hotkey"
 arch=('x86_64' 'aarch64')
-url="https://github.com/gimgiwer/layout-switcher"
+url="https://github.com/gimgiwer/wayfix"
 license=('GPL-3.0-or-later')
 depends=('glibc' 'libgcc' 'libxkbcommon' 'xkeyboard-config')
 makedepends=('cargo' 'libx11')
@@ -16,10 +16,11 @@ optdepends=(
   'systemd: user service and Plasma layout queries via busctl'
   'glib2: read GNOME input sources with gsettings'
 )
-conflicts=('layout-switcher-git')
+provides=("layout-switcher=$pkgver")
+conflicts=('layout-switcher' 'layout-switcher-git' 'wayfix-git')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('@SOURCE@')
-install=layout-switcher.install
+install=wayfix.install
 
 prepare() {
   cd "$pkgname-$pkgver" || return 1
@@ -43,8 +44,10 @@ check() {
 package() {
   cd "$pkgname-$pkgver" || return 1
   install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  ln -s wayfix "$pkgdir/usr/bin/layout-switcher"
   install -Dm644 "$pkgname.service" "$pkgdir/usr/lib/systemd/user/$pkgname.service"
   sed -i 's|^ExecStart=%h/.local/bin/|ExecStart=/usr/bin/|' "$pkgdir/usr/lib/systemd/user/$pkgname.service"
+  ln -s wayfix.service "$pkgdir/usr/lib/systemd/user/layout-switcher.service"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 layouts/*.toml -t "$pkgdir/usr/share/doc/$pkgname/layouts"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

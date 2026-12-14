@@ -1,6 +1,6 @@
-# layout-switcher
+# Wayfix
 
-[English](#english) | [Русский](#русский) · [Releases](https://github.com/gimgiwer/layout-switcher/releases/latest)
+[English](#english) | [Русский](#русский) · [Releases](https://github.com/gimgiwer/wayfix/releases/latest)
 
 ## English
 
@@ -8,40 +8,42 @@ Typed `ghbdtn` instead of `привет`? Select the word in an editable field a
 
 ### Install
 
-Run `layout-switcher --doctor` in your Wayland session to check the configuration, keyboard layouts, tools and protocols. It leaves your selection and clipboard alone. Check the installed version with `layout-switcher --version`.
+Wayfix was previously called `layout-switcher`. Until the first Wayfix release, GitHub archives still use the old names. Stop the old service before starting `wayfix`. Wayfix reads `~/.config/layout-switcher` if `~/.config/wayfix` does not exist.
+
+Run `wayfix --doctor` in your Wayland session to check the configuration, keyboard layouts, tools and protocols. It leaves your selection and clipboard alone. Check the installed version with `wayfix --version`.
 
 The daemon reads the primary selection through ext-data-control or wlr-data-control and types through virtual-keyboard. On compositors that expose both protocols it runs without external clipboard or typing tools. The fallback tools are `wl-clipboard` and `wtype`. If the compositor lacks virtual-keyboard, the daemon skips typing and pasting because `wtype` also needs that protocol.
 
-Download the [Linux archive](https://github.com/gimgiwer/layout-switcher/releases/latest) that matches `uname -m` (`x86_64` or `aarch64`). Extract it and run these commands in the extracted directory.
+Download the [Linux archive](https://github.com/gimgiwer/wayfix/releases/latest) that matches `uname -m` (`x86_64` or `aarch64`). Extract it and run these commands in the extracted directory.
 
 ```sh
-install -Dm755 layout-switcher ~/.local/bin/layout-switcher
-install -Dm644 layout-switcher.service ~/.config/systemd/user/layout-switcher.service
+install -Dm755 wayfix ~/.local/bin/wayfix
+install -Dm644 wayfix.service ~/.config/systemd/user/wayfix.service
 systemctl --user daemon-reload
-systemctl --user enable --now layout-switcher
+systemctl --user enable --now wayfix
 ```
 
 For an existing installation, restart the service after replacing the binary.
 
-On Arch Linux, you can also install the [AUR package](https://aur.archlinux.org/packages/layout-switcher).
+On Arch Linux, you can also install the [AUR package](https://aur.archlinux.org/packages/wayfix).
 
 ```sh
-paru -S layout-switcher
-systemctl --user enable --now layout-switcher
+paru -S wayfix
+systemctl --user enable --now wayfix
 ```
 
-Source builds need the development files for `libxkbcommon` and the XKB tables (`libxkbcommon`, `xkeyboard-config` and `libx11` on Arch, `libxkbcommon-dev`, `xkb-data` and `libx11-data` on Debian and Ubuntu). Run `cargo build --release --locked` in the repository. Use `target/release/layout-switcher` as the source in the first `install` command.
+Source builds need the development files for `libxkbcommon` and the XKB tables (`libxkbcommon`, `xkeyboard-config` and `libx11` on Arch, `libxkbcommon-dev`, `xkb-data` and `libx11-data` on Debian and Ubuntu). Run `cargo build --release --locked` in the repository. Use `target/release/wayfix` as the source in the first `install` command.
 
 ### Command line
 
-Run `layout-switcher --once` from a shortcut to correct the current selection without keeping a daemon running. It exits with a nonzero status if it cannot replace the text. Direct input uses Wayland. In one-shot mode clipboard paste needs `wl-clipboard` and `wtype` so the saved clipboard can outlive the process.
+Run `wayfix --once` from a shortcut to correct the current selection without keeping a daemon running. It exits with a nonzero status if it cannot replace the text. Direct input uses Wayland. In one-shot mode clipboard paste needs `wl-clipboard` and `wtype` so the saved clipboard can outlive the process.
 
 These commands also work outside a Wayland session.
 
 ```sh
-printf 'ghbdtn' | layout-switcher --convert en ru
-layout-switcher --list-layouts
-layout-switcher --check-config
+printf 'ghbdtn' | wayfix --convert en ru
+wayfix --list-layouts
+wayfix --check-config
 ```
 
 The first command prints `привет`. Conversion preserves line breaks and reads up to `max_selection_bytes` of UTF-8. Use layout names from the second command. The third checks the configuration and custom tables without writing files. It reports unknown options, invalid tables and duplicate or unknown layout names. If config.toml is missing, it checks the defaults.
@@ -51,12 +53,12 @@ The first command prints `привет`. Conversion preserves line breaks and re
 Add these lines inside the `binds` block in `~/.config/niri/config.kdl`.
 
 ```kdl
-Mod+Shift+X repeat=false { spawn "layout-switcher" "--selection"; }
-Mod+Ctrl+Shift+X repeat=false { spawn "layout-switcher" "--collapse"; }
-Mod+Shift+W repeat=false { spawn "layout-switcher" "--word"; }
-Mod+Shift+L repeat=false { spawn "layout-switcher" "--line"; }
-Mod+Shift+V repeat=false { spawn "layout-switcher" "--clipboard"; }
-Mod+Shift+Z repeat=false { spawn "layout-switcher" "--undo"; }
+Mod+Shift+X repeat=false { spawn "wayfix" "--selection"; }
+Mod+Ctrl+Shift+X repeat=false { spawn "wayfix" "--collapse"; }
+Mod+Shift+W repeat=false { spawn "wayfix" "--word"; }
+Mod+Shift+L repeat=false { spawn "wayfix" "--line"; }
+Mod+Shift+V repeat=false { spawn "wayfix" "--clipboard"; }
+Mod+Shift+Z repeat=false { spawn "wayfix" "--undo"; }
 ```
 
 - **Mod+Shift+X** corrects the selected text.
@@ -66,7 +68,7 @@ Mod+Shift+Z repeat=false { spawn "layout-switcher" "--undo"; }
 - **Mod+Shift+V** converts plain text in the clipboard. It leaves the editor and keyboard layout alone. This command replaces the copied text and has no undo.
 - **Mod+Shift+Z** undoes the last correction and restores the previous keyboard layout if the daemon switched it. Keep the cursor just after the corrected text.
 
-Run `layout-switcher --status` to see the daemon PID, version, compositor, layouts and undo availability. The commands above talk to the daemon on the current display. Existing USR1 and USR2 shortcuts still work.
+Run `wayfix --status` to see the daemon PID, version, compositor, layouts and undo availability. The commands above talk to the daemon on the current display. Existing USR1 and USR2 shortcuts still work.
 
 Word, line and undo commands need a window the daemon can identify on niri, Sway or Hyprland. They skip known terminals. The editor must support Ctrl+Shift+Left and publish its selection to Wayland. Word boundaries depend on the editor.
 
@@ -74,11 +76,11 @@ The daemon keeps one correction in memory for 30 seconds. Undo works once for a 
 
 To show desktop notifications for failed corrections, install `notify-send` and set `notify_errors = true` under `[system]`. Errors always go to the journal.
 
-If the shortcut does nothing, check `journalctl --user -u layout-switcher -n 30`. By default, the daemon skips words shorter than three letters unless it finds a marker.
+If the shortcut does nothing, check `journalctl --user -u wayfix -n 30`. By default, the daemon skips words shorter than three letters unless it finds a marker.
 
 ### Choose layouts
 
-On first launch the daemon creates `~/.config/layout-switcher/config.toml`. Changes take effect on the next shortcut. If the file fails validation, the daemon keeps the last working settings. Run `systemctl --user reload layout-switcher` to reload the file and custom tables immediately.
+On first launch the daemon creates `~/.config/wayfix/config.toml`. Changes take effect on the next shortcut. If the file fails validation, the daemon keeps the last working settings. Run `systemctl --user reload wayfix` to reload the file and custom tables immediately.
 
 ```toml
 primary = "en"
@@ -120,7 +122,7 @@ Native builds read the system tables through `libxkbcommon` when a layout is fir
 
 The daemon reads the first four levels of each key, usually plain, Shift, AltGr and Shift+AltGr. For example, French `æ` and `Æ` map to German `@` and `Ω`. A missing target symbol leaves the original character unchanged. For example, US `=e` becomes German `é` through the acute dead key. The daemon uses two-key sequences from the en_US.UTF-8 Compose table. It prefers a direct key when several sequences produce the same character.
 
-Custom tables take priority. Copy a [layout file](layouts/) to `~/.config/layout-switcher/layouts/` and edit its `keys` string. Keep the 94 positions in the same order. Custom tables cover plain and Shift only. To add a new name, set `name`, add it to `layouts` and set `sync_layouts = false`.
+Custom tables take priority. Copy a [layout file](layouts/) to `~/.config/wayfix/layouts/` and edit its `keys` string. Keep the 94 positions in the same order. Custom tables cover plain and Shift only. To add a new name, set `name`, add it to `layouts` and set `sync_layouts = false`.
 
 The daemon skips unknown names and duplicates. It needs an active `primary` and at least one other layout.
 
@@ -147,9 +149,9 @@ Set `paste = true` to paste via Ctrl+V. In recognised terminals the daemon uses 
 
 ### Integration tests
 
-Build with `cargo build --release --locked`. Run `python tests/wayland.py target/release/layout-switcher sway` or replace `sway` with `niri`. The test starts Cage in headless mode, checks text and layout changes in GTK, then restarts the nested compositor with a stable IPC symlink. Add `--count 2000` for a longer run. It needs Cage, the selected compositor, Python 3.10 or newer, PyGObject, GTK 4, dbus-run-session, wl-clipboard and wtype. Only the test harness uses wtype.
+Build with `cargo build --release --locked`. Run `python tests/wayland.py target/release/wayfix sway` or replace `sway` with `niri`. The test starts Cage in headless mode, checks text and layout changes in GTK, then restarts the nested compositor with a stable IPC symlink. Add `--count 2000` for a longer run. It needs Cage, the selected compositor, Python 3.10 or newer, PyGObject, GTK 4, dbus-run-session, wl-clipboard and wtype. Only the test harness uses wtype.
 
-Run `python tests/wayland.py target/release/layout-switcher xwayland` to check text replacement in Electron under niri. This test also needs xwayland-satellite, Xwayland, Electron and wl-clipboard. It checks an empty clipboard, saved text and a PNG image.
+Run `python tests/wayland.py target/release/wayfix xwayland` to check text replacement in Electron under niri. This test also needs xwayland-satellite, Xwayland, Electron and wl-clipboard. It checks an empty clipboard, saved text and a PNG image.
 
 ## Русский
 
@@ -157,40 +159,42 @@ Run `python tests/wayland.py target/release/layout-switcher xwayland` to check t
 
 ### Установка
 
-В сеансе Wayland выполни `layout-switcher --doctor`. Команда проверит конфиг, раскладки, утилиты и протоколы. Выделение и буфер обмена она не читает. Узнать установленную версию можно через `layout-switcher --version`.
+Раньше Wayfix назывался `layout-switcher`. До первого релиза под новым именем в архивах GitHub остаются прежние имена файлов. Перед запуском `wayfix` останови старую службу. Если каталога `~/.config/wayfix` нет, Wayfix читает настройки из `~/.config/layout-switcher`.
+
+В сеансе Wayland выполни `wayfix --doctor`. Команда проверит конфиг, раскладки, утилиты и протоколы. Выделение и буфер обмена она не читает. Узнать установленную версию можно через `wayfix --version`.
 
 Демон читает выделение через ext-data-control или wlr-data-control и вводит текст через virtual-keyboard. Если композитор поддерживает эти протоколы, дополнительные утилиты для выделения и ввода не нужны. Запасной вариант — `wl-clipboard` и `wtype`. Если композитор не предоставляет virtual-keyboard, демон пропускает ввод и вставку, поскольку `wtype` тоже нужен этот протокол.
 
-Выполни `uname -m` и скачай [архив для своей архитектуры](https://github.com/gimgiwer/layout-switcher/releases/latest) (`x86_64` или `aarch64`). Распакуй его и выполни команды в каталоге с распакованными файлами.
+Выполни `uname -m` и скачай [архив для своей архитектуры](https://github.com/gimgiwer/wayfix/releases/latest) (`x86_64` или `aarch64`). Распакуй его и выполни команды в каталоге с распакованными файлами.
 
 ```sh
-install -Dm755 layout-switcher ~/.local/bin/layout-switcher
-install -Dm644 layout-switcher.service ~/.config/systemd/user/layout-switcher.service
+install -Dm755 wayfix ~/.local/bin/wayfix
+install -Dm644 wayfix.service ~/.config/systemd/user/wayfix.service
 systemctl --user daemon-reload
-systemctl --user enable --now layout-switcher
+systemctl --user enable --now wayfix
 ```
 
 Если демон уже работал, перезапусти службу после замены файла.
 
-В Arch Linux можно установить [пакет из AUR](https://aur.archlinux.org/packages/layout-switcher).
+В Arch Linux можно установить [пакет из AUR](https://aur.archlinux.org/packages/wayfix).
 
 ```sh
-paru -S layout-switcher
-systemctl --user enable --now layout-switcher
+paru -S wayfix
+systemctl --user enable --now wayfix
 ```
 
-Для сборки из исходников установи `libxkbcommon`, `xkeyboard-config` и `libx11` в Arch или `libxkbcommon-dev`, `xkb-data` и `libx11-data` в Debian и Ubuntu. Выполни `cargo build --release --locked` в каталоге репозитория. В первой команде `install` укажи `target/release/layout-switcher` как исходный файл.
+Для сборки из исходников установи `libxkbcommon`, `xkeyboard-config` и `libx11` в Arch или `libxkbcommon-dev`, `xkb-data` и `libx11-data` в Debian и Ubuntu. Выполни `cargo build --release --locked` в каталоге репозитория. В первой команде `install` укажи `target/release/wayfix` как исходный файл.
 
 ### Командная строка
 
-Если не хочешь держать демон в фоне, назначь на сочетание клавиш `layout-switcher --once`. Команда исправит выделение и завершится. Если заменить текст не удалось, код выхода будет ненулевым. Прямой ввод работает через Wayland. Для вставки через буфер в этом режиме нужны `wl-clipboard` и `wtype`, чтобы после выхода программы прежний текст остался в буфере.
+Если не хочешь держать демон в фоне, назначь на сочетание клавиш `wayfix --once`. Команда исправит выделение и завершится. Если заменить текст не удалось, код выхода будет ненулевым. Прямой ввод работает через Wayland. Для вставки через буфер в этом режиме нужны `wl-clipboard` и `wtype`, чтобы после выхода программы прежний текст остался в буфере.
 
 Эти команды работают и вне сеанса Wayland.
 
 ```sh
-printf 'ghbdtn' | layout-switcher --convert en ru
-layout-switcher --list-layouts
-layout-switcher --check-config
+printf 'ghbdtn' | wayfix --convert en ru
+wayfix --list-layouts
+wayfix --check-config
 ```
 
 Первая команда выведет `привет`. Она сохраняет переносы строк и принимает текст в UTF-8 размером до `max_selection_bytes` байт. Имена раскладок можно посмотреть второй командой. Третья проверит конфиг и пользовательские таблицы без записи на диск. Она сообщит об опечатках в настройках, ошибках в таблицах, повторах и неизвестных раскладках. Если config.toml ещё нет, команда проверит настройки по умолчанию.
@@ -200,12 +204,12 @@ layout-switcher --check-config
 Добавь эти строки в блок `binds` файла `~/.config/niri/config.kdl`.
 
 ```kdl
-Mod+Shift+X repeat=false { spawn "layout-switcher" "--selection"; }
-Mod+Ctrl+Shift+X repeat=false { spawn "layout-switcher" "--collapse"; }
-Mod+Shift+W repeat=false { spawn "layout-switcher" "--word"; }
-Mod+Shift+L repeat=false { spawn "layout-switcher" "--line"; }
-Mod+Shift+V repeat=false { spawn "layout-switcher" "--clipboard"; }
-Mod+Shift+Z repeat=false { spawn "layout-switcher" "--undo"; }
+Mod+Shift+X repeat=false { spawn "wayfix" "--selection"; }
+Mod+Ctrl+Shift+X repeat=false { spawn "wayfix" "--collapse"; }
+Mod+Shift+W repeat=false { spawn "wayfix" "--word"; }
+Mod+Shift+L repeat=false { spawn "wayfix" "--line"; }
+Mod+Shift+V repeat=false { spawn "wayfix" "--clipboard"; }
+Mod+Shift+Z repeat=false { spawn "wayfix" "--undo"; }
 ```
 
 - **Mod+Shift+X** исправляет выделенный текст.
@@ -215,7 +219,7 @@ Mod+Shift+Z repeat=false { spawn "layout-switcher" "--undo"; }
 - **Mod+Shift+V** исправляет обычный текст в буфере обмена. В окне ничего не меняется, раскладка остаётся прежней. Отменить замену в буфере нельзя.
 - **Mod+Shift+Z** отменяет последнее исправление и возвращает прежнюю раскладку, если демон её переключил. Оставь курсор сразу после исправленного текста.
 
-Команда `layout-switcher --status` покажет PID и версию демона, композитор, список раскладок, активную раскладку и доступность отмены. Все сочетания выше обращаются к демону текущего дисплея. Старые сочетания с USR1 и USR2 тоже работают.
+Команда `wayfix --status` покажет PID и версию демона, композитор, список раскладок, активную раскладку и доступность отмены. Все сочетания выше обращаются к демону текущего дисплея. Старые сочетания с USR1 и USR2 тоже работают.
 
 Исправление слова, строки и отмена работают в niri, Sway и Hyprland, если демон видит активное окно. В знакомых ему терминалах команды отключены. Редактор должен поддерживать Ctrl+Shift+Left и передавать выделение в Wayland. Границы слова определяет сам редактор.
 
@@ -223,11 +227,11 @@ Mod+Shift+Z repeat=false { spawn "layout-switcher" "--undo"; }
 
 Ошибки всегда попадают в журнал. Чтобы ещё и получать уведомления, установи `notify-send` и задай `notify_errors = true` в разделе `[system]`.
 
-Если ничего не происходит, посмотри журнал службы командой `journalctl --user -u layout-switcher -n 30`. По умолчанию демон пропускает слова короче трёх букв, если в них нет букв-маркеров.
+Если ничего не происходит, посмотри журнал службы командой `journalctl --user -u wayfix -n 30`. По умолчанию демон пропускает слова короче трёх букв, если в них нет букв-маркеров.
 
 ### Выбор раскладок
 
-При первом запуске демон создаёт `~/.config/layout-switcher/config.toml`. Демон подхватит изменения при следующем нажатии сочетания клавиш. Если файл не прошёл проверку, останутся прежние настройки. Чтобы сразу перечитать конфиг и пользовательские таблицы, выполни `systemctl --user reload layout-switcher`.
+При первом запуске демон создаёт `~/.config/wayfix/config.toml`. Демон подхватит изменения при следующем нажатии сочетания клавиш. Если файл не прошёл проверку, останутся прежние настройки. Чтобы сразу перечитать конфиг и пользовательские таблицы, выполни `systemctl --user reload wayfix`.
 
 ```toml
 primary = "en"
@@ -269,7 +273,7 @@ clipboard_delay_ms = 150
 
 Демон читает первые четыре уровня каждой клавиши. Обычно это нажатие без модификаторов, с Shift, с AltGr и с Shift+AltGr. Например, французские `æ` и `Æ` на немецкой раскладке дают `@` и `Ω`. Если в целевой раскладке на этом уровне нет символа, исходный символ останется на месте. Например, английское `=e` на немецкой раскладке даёт `é` через мёртвую клавишу ударения. Демон учитывает пары клавиш из таблицы Compose для en_US.UTF-8. Если символ можно набрать одной клавишей, этот вариант имеет приоритет.
 
-У пользовательских таблиц высший приоритет. Скопируй [файл раскладки](layouts/) в `~/.config/layout-switcher/layouts/` и измени строку `keys`. Сохрани порядок всех 94 позиций. В этом формате доступны символы с Shift и без него. Чтобы добавить новую раскладку, задай ей `name`, добавь это имя в `layouts` и укажи `sync_layouts = false`.
+У пользовательских таблиц высший приоритет. Скопируй [файл раскладки](layouts/) в `~/.config/wayfix/layouts/` и измени строку `keys`. Сохрани порядок всех 94 позиций. В этом формате доступны символы с Shift и без него. Чтобы добавить новую раскладку, задай ей `name`, добавь это имя в `layouts` и укажи `sync_layouts = false`.
 
 Демон пропускает повторы и неизвестные имена. Для запуска нужны основная раскладка и хотя бы одна дополнительная.
 
@@ -296,6 +300,6 @@ clipboard_delay_ms = 150
 
 ### Интеграционные тесты
 
-Собери программу командой `cargo build --release --locked`. Запусти `python tests/wayland.py target/release/layout-switcher sway` или замени `sway` на `niri`. Тест запускает Cage без физического дисплея, проверяет текст и раскладку в GTK, затем перезапускает вложенный композитор. Путь к IPC остаётся прежним благодаря символьной ссылке. Для длинного прогона добавь `--count 2000`. Понадобятся Cage, выбранный композитор, Python 3.10 или новее, PyGObject, GTK 4, dbus-run-session, wl-clipboard и wtype. Во время теста доступ к wtype есть только у стенда.
+Собери программу командой `cargo build --release --locked`. Запусти `python tests/wayland.py target/release/wayfix sway` или замени `sway` на `niri`. Тест запускает Cage без физического дисплея, проверяет текст и раскладку в GTK, затем перезапускает вложенный композитор. Путь к IPC остаётся прежним благодаря символьной ссылке. Для длинного прогона добавь `--count 2000`. Понадобятся Cage, выбранный композитор, Python 3.10 или новее, PyGObject, GTK 4, dbus-run-session, wl-clipboard и wtype. Во время теста доступ к wtype есть только у стенда.
 
-Команда `python tests/wayland.py target/release/layout-switcher xwayland` проверяет замену текста в Electron под niri с пустым буфером, текстом и картинкой PNG. Дополнительно нужны xwayland-satellite, Xwayland, Electron и wl-clipboard.
+Команда `python tests/wayland.py target/release/wayfix xwayland` проверяет замену текста в Electron под niri с пустым буфером, текстом и картинкой PNG. Дополнительно нужны xwayland-satellite, Xwayland, Electron и wl-clipboard.

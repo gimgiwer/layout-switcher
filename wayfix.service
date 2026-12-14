@@ -1,10 +1,10 @@
 [Unit]
-Description=Wayland layout switcher daemon
+Description=Wayfix keyboard layout correction for Wayland
 After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
-ExecStart=%h/.local/bin/layout-switcher
+ExecStart=%h/.local/bin/wayfix
 ExecReload=/usr/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartPreventExitStatus=73

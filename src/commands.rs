@@ -23,7 +23,7 @@ pub fn lock_path() -> Result<PathBuf, Error> {
     runtime
         .join(env::var_os("WAYLAND_DISPLAY").ok_or("WAYLAND_DISPLAY is not set")?)
         .hash(&mut hash);
-    Ok(runtime.join(format!("layout-switcher-{:x}.lock", hash.finish())))
+    Ok(runtime.join(format!("wayfix-{:x}.lock", hash.finish())))
 }
 
 pub fn lock() -> Result<File, Error> {
@@ -35,7 +35,7 @@ pub fn lock() -> Result<File, Error> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
-            eprintln!("layout-switcher is already running on this display");
+            eprintln!("wayfix is already running on this display");
             std::process::exit(73)
         }
         Err(TryLockError::Error(e)) => Err(e.into()),
@@ -99,9 +99,9 @@ pub fn run() -> Result<Mode, Error> {
             println!("OK {}", config.layouts.join(", "));
         }
         ["--doctor"] => crate::doctor()?,
-        ["--version" | "-V"] => println!("layout-switcher {}", env!("CARGO_PKG_VERSION")),
+        ["--version" | "-V"] => println!("wayfix {}", env!("CARGO_PKG_VERSION")),
         ["--help" | "-h"] => {
-            println!("layout-switcher [--once | --selection | --collapse | --line | --clipboard | --status | --word | --undo | --convert FROM TO | --list-layouts | --check-config | --doctor | --version | --help]");
+            println!("wayfix [--once | --selection | --collapse | --line | --clipboard | --status | --word | --undo | --convert FROM TO | --list-layouts | --check-config | --doctor | --version | --help]");
             println!("Daemon commands: --selection, --collapse (fold newlines), --word, --line, --clipboard (text only, no paste), --undo, --status.");
             println!(
                 "USR1 converts the selection, USR2 also folds newlines, HUP reloads settings."

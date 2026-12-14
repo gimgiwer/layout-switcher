@@ -6,7 +6,7 @@ A version tag must match Cargo.toml and have release notes under `.github/releas
 
 ## Before the first release
 
-1. Check that the AUR account maintains `layout-switcher` and can create or update `layout-switcher-bin`.
+1. Check that the AUR account maintains `wayfix` and can create or update `wayfix-bin`.
 2. Create a GitHub environment named `aur`. Restrict it to the master branch and release tags matching `v*.*.*` and require maintainer approval before it can use the SSH key.
 3. Register a dedicated SSH public key on the AUR account. Store its private key as the environment secret `AUR_SSH_KEY`. The runner uses it for SSH and commit signatures. Keep personal SSH keys out of Actions.
 4. Set the environment variable `AUR_KNOWN_HOSTS` to a verified OpenSSH known_hosts entry for `aur.archlinux.org`. Check the fingerprint against Arch’s published host keys before saving it.
@@ -21,7 +21,7 @@ Edit the repository description and topics under **About**. Open **Actions → M
 
 | Action | What it does |
 | --- | --- |
-| `check` | Tests the SSH key and checks that the account manages `layout-switcher`. |
+| `check` | Tests the SSH key and checks that the account manages `wayfix`. |
 | `description` | Copies the GitHub description into PKGBUILD and .SRCINFO without changing the package version. |
 | `keywords` | Replaces the AUR keywords with the repository topics. |
 | `sync` | Updates both fields for each package the account maintains. |

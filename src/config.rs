@@ -147,13 +147,19 @@ impl Config {
         if legacy && config.layouts != Self::default().layouts {
             config.system.sync_layouts = false;
         }
-        if let Ok(val) = env::var("LAYOUT_SWITCHER_MIN_LETTER_HITS") {
+        if let Ok(val) = env::var("WAYFIX_MIN_LETTER_HITS")
+            .or_else(|_| env::var("LAYOUT_SWITCHER_MIN_LETTER_HITS"))
+        {
             config.tuning.min_letter_hits = val.parse()?;
         }
-        if let Ok(val) = env::var("LAYOUT_SWITCHER_MAX_SELECTION_BYTES") {
+        if let Ok(val) = env::var("WAYFIX_MAX_SELECTION_BYTES")
+            .or_else(|_| env::var("LAYOUT_SWITCHER_MAX_SELECTION_BYTES"))
+        {
             config.tuning.max_selection_bytes = val.parse()?;
         }
-        if let Ok(val) = env::var("LAYOUT_SWITCHER_CLIPBOARD_DELAY_MS") {
+        if let Ok(val) = env::var("WAYFIX_CLIPBOARD_DELAY_MS")
+            .or_else(|_| env::var("LAYOUT_SWITCHER_CLIPBOARD_DELAY_MS"))
+        {
             config.tuning.clipboard_delay_ms = val.parse()?;
         }
         Ok(config)
@@ -185,7 +191,15 @@ pub fn config_dir() -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|p| p.join("layout-switcher"))
+        .map(|root| {
+            let current = root.join("wayfix");
+            let legacy = root.join("layout-switcher");
+            if !current.exists() && legacy.is_dir() {
+                legacy
+            } else {
+                current
+            }
+        })
 }
 
 #[cfg(test)]

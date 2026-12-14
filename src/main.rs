@@ -495,7 +495,7 @@ fn main() -> Result<(), Error> {
                     };
                     if let Err(err) = wayland::capture(
                         "notify-send",
-                        &["--app-name=layout-switcher", "Layout Switcher", message],
+                        &["--app-name=wayfix", "Wayfix", message],
                         1024,
                     ) {
                         eprintln!("notification failed: {err}");

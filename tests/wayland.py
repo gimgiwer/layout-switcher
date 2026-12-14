@@ -385,7 +385,7 @@ def entry(backend, pid, count):
     status("no")
     request("--undo", False)
     expect("привет")
-    config = Path(os.environ["XDG_CONFIG_HOME"]) / "layout-switcher/config.toml"
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "wayfix/config.toml"
     original = config.read_text()
     config.write_text("[tuning]\npaste=true\n")
     try:

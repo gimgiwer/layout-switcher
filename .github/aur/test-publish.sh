@@ -16,16 +16,16 @@ git config --global user.signingkey "$work/key"
 printf 'gimgiwer@gmail.com %s\n' "$(cat "$work/key.pub")" >"$work/signers"
 git config --global gpg.ssh.allowedSignersFile "$work/signers"
 
-for pkg in layout-switcher layout-switcher-bin; do
+for pkg in wayfix wayfix-bin; do
 	git init -q --bare -b master "$work/$pkg.git"
 done
 bash "$publish" "$version" "$recipes" "$work"
 bash "$publish" "$version" "$recipes" "$work"
-for pkg in layout-switcher layout-switcher-bin; do
+for pkg in wayfix wayfix-bin; do
 	repo=$work/$pkg.git
 	[[ $(git -C "$repo" rev-list --count master) == 1 ]]
 	git -C "$repo" verify-commit master
-	for file in PKGBUILD .SRCINFO layout-switcher.install; do
+	for file in PKGBUILD .SRCINFO wayfix.install; do
 		git -C "$repo" show "master:$file" | cmp - "$recipes/$pkg/$file"
 	done
 done
@@ -36,7 +36,7 @@ fi
 grep -F 'Refusing to downgrade' "$work/log"
 
 description=$(dirname "$0")/description.sh
-git clone -q "$work/layout-switcher.git" "$work/preview"
+git clone -q "$work/wayfix.git" "$work/preview"
 DESCRIPTION="Correct keyboard layout mistakes on Wayland" bash "$description" "$work/preview"
 grep -Fx 'pkgdesc="Correct keyboard layout mistakes on Wayland"' "$work/preview/PKGBUILD"
 grep -Fx $'\tpkgdesc = Correct keyboard layout mistakes on Wayland' "$work/preview/.SRCINFO"

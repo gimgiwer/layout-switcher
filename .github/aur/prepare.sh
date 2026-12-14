@@ -11,14 +11,14 @@ digest() {
 	sha256sum <"$dist/$1.tar.gz" | cut -d ' ' -f 1
 }
 
-source_hash=$(digest "layout-switcher-$version")
-x86=$(digest "layout-switcher-v$version-x86_64-unknown-linux-musl")
-arm=$(digest "layout-switcher-v$version-aarch64-unknown-linux-musl")
+source_hash=$(digest "wayfix-$version")
+x86=$(digest "wayfix-v$version-x86_64-unknown-linux-musl")
+arm=$(digest "wayfix-v$version-aarch64-unknown-linux-musl")
 
 for suffix in '' -bin; do
-	dir=$out/layout-switcher$suffix
+	dir=$out/wayfix$suffix
 	mkdir -p "$dir"
-	cp "$templates/layout-switcher.install" "$dir/"
+	cp "$templates/wayfix.install" "$dir/"
 	sed -e "s/@VERSION@/$version/g" -e "s/@SOURCE@/$source_hash/g" \
 		-e "s/@X86@/$x86/g" -e "s/@ARM@/$arm/g" \
 		"$templates/PKGBUILD$suffix.in" >"$dir/PKGBUILD"
