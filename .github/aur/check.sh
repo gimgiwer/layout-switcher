@@ -19,6 +19,9 @@ for pkg in layout-switcher layout-switcher-bin; do
 		printf 'ghbdtn' | usr/bin/layout-switcher --convert en ru | grep -Fx 'привет'
 	)
 done
+# Nested Sway needs no file capabilities, which Docker can reject at exec time.
+install -Dm755 "$(command -v sway)" "$work/bin/sway"
+export PATH="$work/bin:$PATH"
 for backend in niri sway; do
 	timeout 90 python3 tests/wayland.py "$work/recipes/layout-switcher-bin/usr/bin/layout-switcher" "$backend" --count 24
 done
