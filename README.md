@@ -25,7 +25,7 @@ systemctl --user enable --now wayfix
 
 For an existing installation, restart the service after replacing the binary.
 
-On Arch Linux, [wayfix](https://aur.archlinux.org/packages/wayfix) builds from source. [wayfix-bin](https://aur.archlinux.org/packages/wayfix-bin) installs the prebuilt release.
+On Arch Linux, [wayfix](https://aur.archlinux.org/packages/wayfix) builds from source. [wayfix-bin](https://aur.archlinux.org/packages/wayfix-bin) installs the prebuilt release. [wayfix-git](https://aur.archlinux.org/packages/wayfix-git) builds the latest commit on `master`. Choose one package.
 
 ```sh
 paru -S wayfix
@@ -176,7 +176,7 @@ systemctl --user enable --now wayfix
 
 Если демон уже работал, перезапусти службу после замены файла.
 
-В Arch Linux пакет [wayfix](https://aur.archlinux.org/packages/wayfix) собирается из исходников. Пакет [wayfix-bin](https://aur.archlinux.org/packages/wayfix-bin) устанавливает готовую сборку.
+В Arch Linux пакет [wayfix](https://aur.archlinux.org/packages/wayfix) собирается из исходников. Пакет [wayfix-bin](https://aur.archlinux.org/packages/wayfix-bin) устанавливает готовую сборку. [wayfix-git](https://aur.archlinux.org/packages/wayfix-git) собирает последнюю версию из ветки `master`. Выбери один из трёх пакетов.
 
 ```sh
 paru -S wayfix

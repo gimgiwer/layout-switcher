@@ -1,6 +1,6 @@
 # AUR packages
 
-Each pull request and push to master builds both Arch packages. CI runs the packaged binary in a GTK text field on nested niri and Sway sessions. The publication test uses disposable local Git repositories and a temporary signing key.
+Each pull request and push to master builds all three Arch packages. CI runs the packaged binary in a GTK text field on nested niri and Sway sessions. The publication test uses disposable local Git repositories and a temporary signing key.
 
 A version tag must match Cargo.toml and have release notes under `.github/releases/`. For a tag build, CI calculates the source checksum from the GitHub tag archive and the binary checksums from the two release archives. It saves the tested recipes and their `.SRCINFO` files in the workflow artifact. Only the two binary archives go on the release page.
 
@@ -25,8 +25,14 @@ Edit the repository description and topics under **About**. Open **Actions → M
 | `description` | Copies the GitHub description into PKGBUILD and .SRCINFO without changing the package version. |
 | `keywords` | Replaces the AUR keywords with the repository topics. |
 | `sync` | Updates both fields for each package the account maintains. |
-| `release` | Updates both packages from the latest published release, starting with v2.5.0. |
+| `release` | Updates the two stable packages from the latest published release, starting with v2.5.0. |
 
 Preview is on by default. Clear it to write changes. Approve the `aur` deployment when GitHub prompts you. Even a preview needs SSH access to read the current package metadata. The release preview uses temporary local repositories and needs no SSH key.
 
 Keep the description on one line, up to 80 characters. Empty topics cannot erase existing keywords. A release uses the current description and topics. Running this menu never creates a GitHub release or a tag.
+
+## Development builds
+
+`wayfix-git` follows `master`. Makepkg derives its version from the latest tag, commit count and short hash. CI builds the commit under review and checks the package version against its hash. The description, keywords and sync actions include this package. Publishing a stable release leaves its version alone.
+
+When dependencies or installation steps change, update `PKGBUILD-git.in` and the AUR recipe together. Run `makepkg` in the AUR checkout before regenerating `.SRCINFO` so the version reflects the tested commit.

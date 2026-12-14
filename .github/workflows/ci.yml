@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install XKB headers and keyboard data
         run: |
           sudo apt-get update
@@ -78,7 +79,7 @@ jobs:
           fi
           docker run --rm -v "$PWD:/project:ro" -v "$PWD/dist:/dist" -w /project \
             -e VERSION="$version" -e BUILDER_UID="$(id -u)" archlinux:base bash -ec '
-              pacman -Syu --noconfirm --needed base-devel rust libxkbcommon xkeyboard-config libx11 \
+              pacman -Syu --noconfirm --needed base-devel git rust libxkbcommon xkeyboard-config libx11 \
                 dbus cage niri sway wtype wl-clipboard python-gobject gtk4 ttf-dejavu mesa
               useradd -m -u "$BUILDER_UID" builder
               runuser -u builder -- bash .github/aur/check.sh "$VERSION" /dist

@@ -26,7 +26,7 @@ if [[ $ACTION == sync || $ACTION == keywords ]]; then
 fi
 
 packages=()
-for pkg in wayfix wayfix-bin; do
+for pkg in wayfix wayfix-bin wayfix-git; do
 	if ! grep -Eq "^[[:space:]]*${pkg}[[:space:]]*$" "$work/repos"; then
 		echo "Skipping unmanaged package $pkg"
 		continue
