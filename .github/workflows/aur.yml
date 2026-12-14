@@ -1,0 +1,134 @@
+name: Manage AUR
+
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Sync GitHub About and Topics, check access, or update packages
+        type: choice
+        default: check
+        options: [check, sync, description, keywords, release]
+      dry_run:
+        description: Preview changes without writing to AUR
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.action == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the latest published release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+          tag=$(jq -er '.tag_name' release.json)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ $(printf '%s\n' 2.5.0 "${tag#v}" | sort -V | head -1) != 2.5.0 ]]; then
+            echo "These recipes require v2.5.0 or later" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          curl -fsSL --retry 3 -o "dist/layout-switcher-${tag#v}.tar.gz" \
+            "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$tag.tar.gz"
+          for arch in x86_64 aarch64; do
+            file="layout-switcher-$tag-$arch-unknown-linux-musl.tar.gz"
+            hash=$(jq -er --arg file "$file" '.assets[] | select(.name == $file) | .digest' release.json)
+            [[ $hash =~ ^sha256:[a-f0-9]{64}$ ]]
+            gh release download "$tag" --pattern "$file" --dir dist
+            printf '%s  %s\n' "${hash#sha256:}" "dist/$file" | sha256sum --check
+          done
+      - name: Prepare and test both recipes
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/project:ro" -v "$PWD/dist:/dist" -w /project \
+            -e VERSION="${TAG#v}" -e BUILDER_UID="$(id -u)" archlinux:base bash -ec '
+              pacman -Syu --noconfirm --needed base-devel
+              useradd -m -u "$BUILDER_UID" builder
+              runuser -u builder -- bash .github/aur/prepare.sh "$VERSION" /dist /dist/recipes
+            '
+          bash .github/aur/test-publish.sh "${TAG#v}" dist/recipes
+          tar -C dist/recipes -czf dist/aur.tar.gz layout-switcher layout-switcher-bin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/aur.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: prepare
+    if: >-
+      !cancelled() &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' && needs.prepare.result == 'skipped') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+        (inputs.action != 'release' || (needs.prepare.result == 'success' && !inputs.dry_run))))
+    name: AUR ${{ inputs.action || 'release' }} · ${{ needs.prepare.outputs.tag || github.ref_name }}
+    runs-on: ubuntu-latest
+    environment: aur
+    concurrency: aur-publish
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'push' || inputs.action == 'release'
+        with:
+          name: release
+          path: dist
+      - name: Read GitHub About and Topics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY" > "$RUNNER_TEMP/about.json"
+      - name: Manage packages
+        env:
+          TAG: ${{ needs.prepare.outputs.tag || github.ref_name }}
+          ACTION: ${{ inputs.action || 'release' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+          AUR_KNOWN_HOSTS: ${{ vars.AUR_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          hosts=$(mktemp)
+          trap 'rm -f -- "$key" "$hosts"' EXIT
+          printf '%s\n' "${AUR_SSH_KEY:?Missing AUR SSH key}" > "$key"
+          unset AUR_SSH_KEY
+          printf '%s\n' "${AUR_KNOWN_HOSTS:?Missing verified AUR host key}" > "$hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$hosts -o ConnectTimeout=10"
+          git config --global user.name gimgiwer
+          git config --global user.email gimgiwer@gmail.com
+          git config --global gpg.format ssh
+          git config --global user.signingkey "$key"
+          DESCRIPTION=$(jq -r '.description // ""' "$RUNNER_TEMP/about.json")
+          KEYWORDS=$(jq -r '.topics | join(" ")' "$RUNNER_TEMP/about.json")
+          export DESCRIPTION KEYWORDS
+          export AUR_KEY_FILE="$key" AUR_HOST_FILE="$hosts"
+          if [[ $ACTION == release ]]; then
+            tar -xzf dist/aur.tar.gz -C dist
+            for pkg in layout-switcher layout-switcher-bin; do
+              bash .github/aur/description.sh "dist/$pkg"
+            done
+            bash .github/aur/publish.sh "${TAG#v}" dist ssh://aur@aur.archlinux.org
+            ACTION=keywords DRY_RUN=false bash .github/aur/manage.sh
+          else
+            bash .github/aur/manage.sh
+          fi

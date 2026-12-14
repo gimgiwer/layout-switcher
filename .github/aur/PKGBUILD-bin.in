@@ -1,0 +1,33 @@
+# Maintainer: gimgiwer <gimgiwer@gmail.com>
+
+pkgname=layout-switcher-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Fix text typed in the wrong keyboard layout on Wayland with a single hotkey (prebuilt)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/gimgiwer/layout-switcher"
+license=('GPL-3.0-or-later')
+optdepends=(
+  'libnotify: desktop error notifications'
+  'wl-clipboard: clipboard fallback and one-shot paste'
+  'wtype: keyboard fallback and one-shot paste'
+  'systemd: user service and Plasma layout queries via busctl'
+  'glib2: read GNOME input sources with gsettings'
+)
+provides=("layout-switcher=$pkgver")
+conflicts=('layout-switcher' 'layout-switcher-git')
+options=('!strip' '!debug')
+source_x86_64=("$url/releases/download/v$pkgver/layout-switcher-v$pkgver-x86_64-unknown-linux-musl.tar.gz")
+source_aarch64=("$url/releases/download/v$pkgver/layout-switcher-v$pkgver-aarch64-unknown-linux-musl.tar.gz")
+sha256sums_x86_64=('@X86@')
+sha256sums_aarch64=('@ARM@')
+install=layout-switcher.install
+
+package() {
+  install -Dm755 layout-switcher "$pkgdir/usr/bin/layout-switcher"
+  install -Dm644 layout-switcher.service "$pkgdir/usr/lib/systemd/user/layout-switcher.service"
+  sed -i 's|^ExecStart=%h/.local/bin/|ExecStart=/usr/bin/|' "$pkgdir/usr/lib/systemd/user/layout-switcher.service"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/layout-switcher/README.md"
+  install -Dm644 layouts/*.toml -t "$pkgdir/usr/share/doc/layout-switcher/layouts"
+  install -Dm644 LICENSE *.COPYING -t "$pkgdir/usr/share/licenses/$pkgname"
+}

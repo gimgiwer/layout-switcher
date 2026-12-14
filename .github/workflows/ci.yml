@@ -10,9 +10,19 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  audit:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-audit --locked --version 0.23.0
+      - run: cargo audit
+
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,15 +35,18 @@ jobs:
       - run: rustup run stable cargo fmt --check
       - run: rustup run stable cargo clippy --locked --all-targets -- -D warnings
       - run: rustup run stable cargo test --locked
+      - name: Read package version
+        run: |
+          version=$(rustup run stable cargo metadata --no-deps --format-version 1 | jq -er '.packages[0].version')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_ENV"
       - name: Build static Linux archives
-        if: github.event_name == 'push'
         shell: bash
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
         run: |
           set -euo pipefail
-          version=$(rustup run stable cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             [[ "$GITHUB_REF_NAME" == "v$version" ]]
             test -s ".github/releases/v$version.md"
@@ -53,16 +66,37 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             cp ".github/releases/v$version.md" dist/notes.md
           fi
+      - name: Test Arch packages on niri and Sway
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="dist/layout-switcher-$version.tar.gz"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            curl -fsSL --retry 3 -o "$source" "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/v$version.tar.gz"
+          else
+            git archive --prefix="layout-switcher-$version/" -o "$source" HEAD
+          fi
+          docker run --rm -v "$PWD:/project:ro" -v "$PWD/dist:/dist" -w /project \
+            -e VERSION="$version" -e BUILDER_UID="$(id -u)" archlinux:base bash -ec '
+              pacman -Syu --noconfirm --needed base-devel rust libxkbcommon xkeyboard-config libx11 \
+                dbus cage niri sway wtype wl-clipboard python-gobject gtk4 ttf-dejavu mesa
+              useradd -m -u "$BUILDER_UID" builder
+              runuser -u builder -- bash .github/aur/check.sh "$VERSION" /dist
+            '
+      - name: Test AUR publication against local Git repositories
+        run: |
+          tar -xzf dist/aur.tar.gz -C "$RUNNER_TEMP"
+          bash .github/aur/test-publish.sh "$version" "$RUNNER_TEMP"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag'
         with:
           name: release
           path: dist/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   publish:
-    needs: check
+    needs: [check, audit]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -80,3 +114,7 @@ jobs:
             --title "$GITHUB_REF_NAME" --notes-file notes.md \
             "layout-switcher-$GITHUB_REF_NAME-x86_64-unknown-linux-musl.tar.gz" \
             "layout-switcher-$GITHUB_REF_NAME-aarch64-unknown-linux-musl.tar.gz"
+
+  aur:
+    needs: publish
+    uses: ./.github/workflows/aur.yml
