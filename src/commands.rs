@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
 };
 
-pub fn lock() -> Result<File, Error> {
+pub fn lock_path() -> Result<PathBuf, Error> {
     let runtime = env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .or_else(config::config_dir)
@@ -23,11 +23,15 @@ pub fn lock() -> Result<File, Error> {
     runtime
         .join(env::var_os("WAYLAND_DISPLAY").ok_or("WAYLAND_DISPLAY is not set")?)
         .hash(&mut hash);
+    Ok(runtime.join(format!("layout-switcher-{:x}.lock", hash.finish())))
+}
+
+pub fn lock() -> Result<File, Error> {
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(runtime.join(format!("layout-switcher-{:x}.lock", hash.finish())))?;
+        .open(lock_path()?)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
@@ -75,6 +79,13 @@ pub fn run() -> Result<Mode, Error> {
     match args.as_slice() {
         [] => return Ok(Mode::Daemon),
         ["--once"] => return Ok(Mode::Once),
+        ["--status"] => crate::control::send(b's')?,
+        ["--selection"] => crate::control::send(b'x')?,
+        ["--collapse"] => crate::control::send(b'f')?,
+        ["--line"] => crate::control::send(b'l')?,
+        ["--clipboard"] => crate::control::send(b'c')?,
+        ["--word"] => crate::control::send(b'w')?,
+        ["--undo"] => crate::control::send(b'u')?,
         ["--convert", from, to] => convert(from, to)?,
         ["--list-layouts"] => {
             let mut out = io::stdout().lock();
@@ -90,7 +101,8 @@ pub fn run() -> Result<Mode, Error> {
         ["--doctor"] => crate::doctor()?,
         ["--version" | "-V"] => println!("layout-switcher {}", env!("CARGO_PKG_VERSION")),
         ["--help" | "-h"] => {
-            println!("layout-switcher [--once | --convert FROM TO | --list-layouts | --check-config | --doctor | --version | --help]");
+            println!("layout-switcher [--once | --selection | --collapse | --line | --clipboard | --status | --word | --undo | --convert FROM TO | --list-layouts | --check-config | --doctor | --version | --help]");
+            println!("Daemon commands: --selection, --collapse (fold newlines), --word, --line, --clipboard (text only, no paste), --undo, --status.");
             println!(
                 "USR1 converts the selection, USR2 also folds newlines, HUP reloads settings."
             );

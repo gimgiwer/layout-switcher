@@ -51,12 +51,28 @@ The first command prints `привет`. Conversion preserves line breaks and re
 Add these lines inside the `binds` block in `~/.config/niri/config.kdl`.
 
 ```kdl
-Mod+Shift+X { spawn "pkill" "-USR1" "-x" "layout-switcher"; }
-Mod+Ctrl+Shift+X { spawn "pkill" "-USR2" "-x" "layout-switcher"; }
+Mod+Shift+X repeat=false { spawn "layout-switcher" "--selection"; }
+Mod+Ctrl+Shift+X repeat=false { spawn "layout-switcher" "--collapse"; }
+Mod+Shift+W repeat=false { spawn "layout-switcher" "--word"; }
+Mod+Shift+L repeat=false { spawn "layout-switcher" "--line"; }
+Mod+Shift+V repeat=false { spawn "layout-switcher" "--clipboard"; }
+Mod+Shift+Z repeat=false { spawn "layout-switcher" "--undo"; }
 ```
 
 - **Mod+Shift+X** corrects the selected text.
 - **Mod+Ctrl+Shift+X** also replaces consecutive line breaks with a single newline. This helps with text copied from PDFs.
+- **Mod+Shift+W** fixes the word before the cursor. Type `ghbdtn`, leave the cursor at the end and press the shortcut to get `привет`.
+- **Mod+Shift+L** corrects the current line. The editor decides where Home and Shift+End land. Lines with tabs or line breaks are skipped.
+- **Mod+Shift+V** converts plain text in the clipboard. It leaves the editor and keyboard layout alone. This command replaces the copied text and has no undo.
+- **Mod+Shift+Z** undoes the last correction and restores the previous keyboard layout if the daemon switched it. Keep the cursor just after the corrected text.
+
+Run `layout-switcher --status` to see the daemon PID, version, compositor, layouts and undo availability. The commands above talk to the daemon on the current display. Existing USR1 and USR2 shortcuts still work.
+
+Word, line and undo commands need a window the daemon can identify on niri, Sway or Hyprland. They skip known terminals. The editor must support Ctrl+Shift+Left and publish its selection to Wayland. Word boundaries depend on the editor.
+
+The daemon keeps one correction in memory for 30 seconds. Undo works once for a single line of up to 256 characters without tabs. It checks the current window and the text before the cursor. Switching windows, reloading settings or trying to undo clears the record. The daemon subscribes to compositor events while it holds a correction. If the event stream drops, it discards the record.
+
+To show desktop notifications for failed corrections, install `notify-send` and set `notify_errors = true` under `[system]`. Errors always go to the journal.
 
 If the shortcut does nothing, check `journalctl --user -u layout-switcher -n 30`. By default, the daemon skips words shorter than three letters unless it finds a marker.
 
@@ -72,6 +88,7 @@ layouts = ["en", "ru"]
 backend = "auto"
 sync_layouts = true
 switch_after_replace = true
+notify_errors = false
 exclude_apps = []
 terminal_apps = []
 terminal_paste = "ctrl-shift-v"
@@ -122,13 +139,17 @@ If no other marker matches, `і` selects Ukrainian when active. Otherwise the da
 
 ### Clipboard fallback
 
-Set `paste = true` to paste via Ctrl+V. In recognised terminals the daemon uses Ctrl+Shift+V and always pastes text containing tabs or line breaks. On niri, Sway and Hyprland it checks the focused window before sending input. Pasting requires a clipboard containing only plain UTF-8 text. It checks the clipboard before pasting and again before restoring the saved text. Another app can still change the clipboard between a check and a write.
+XWayland apps can read virtual keys as digits. On niri with xwayland-satellite, Sway and Hyprland, the daemon automatically pastes into these windows instead. Native Wayland apps still use direct input by default.
 
-`clipboard_delay_ms` sets the wait before each step (0–2000 ms). `max_selection_bytes` limits both the selection and the saved clipboard text. Reads time out after two seconds. Sending text to `wtype` or `wl-copy` times out after ten.
+Set `paste = true` to paste via Ctrl+V. In recognised terminals the daemon uses Ctrl+Shift+V and always pastes text containing tabs or line breaks. On niri, Sway and Hyprland it checks the focused window before sending input. The native daemon can use an empty clipboard or restore plain UTF-8 text. If the clipboard offers a single image in several formats, the daemon keeps the PNG in memory (up to 64 MiB) and restores it as PNG. During a paste the daemon restores HTML, RTF and their plain text versions byte for byte if their combined size fits `max_selection_bytes`. It skips unsupported combinations and images without a PNG version. It checks the clipboard before pasting and again before restoring the saved text. Another app can still change the clipboard between a check and a write.
+
+`clipboard_delay_ms` sets the delay before pasting (0–2000 ms). `max_selection_bytes` limits both the selection and the saved clipboard text. On XWayland the daemon restores the clipboard 45 ms after sending UTF8_STRING to the bridge. It waits up to three seconds for the transfer. Reads time out after two seconds. Sending text to `wtype` or `wl-copy` times out after ten.
 
 ### Integration tests
 
-Build with `cargo build --release --locked`. Run `python tests/wayland.py target/release/layout-switcher sway` or replace `sway` with `niri`. The test starts Cage in headless mode, checks text and layout changes in GTK, then restarts the nested compositor with a stable IPC symlink. Add `--count 2000` for a longer run. It needs Cage, the selected compositor, Python 3.10 or newer, PyGObject, GTK 4, dbus-run-session and wtype. Only the test harness uses wtype.
+Build with `cargo build --release --locked`. Run `python tests/wayland.py target/release/layout-switcher sway` or replace `sway` with `niri`. The test starts Cage in headless mode, checks text and layout changes in GTK, then restarts the nested compositor with a stable IPC symlink. Add `--count 2000` for a longer run. It needs Cage, the selected compositor, Python 3.10 or newer, PyGObject, GTK 4, dbus-run-session, wl-clipboard and wtype. Only the test harness uses wtype.
+
+Run `python tests/wayland.py target/release/layout-switcher xwayland` to check text replacement in Electron under niri. This test also needs xwayland-satellite, Xwayland, Electron and wl-clipboard. It checks an empty clipboard, saved text and a PNG image.
 
 ## Русский
 
@@ -179,12 +200,28 @@ layout-switcher --check-config
 Добавь эти строки в блок `binds` файла `~/.config/niri/config.kdl`.
 
 ```kdl
-Mod+Shift+X { spawn "pkill" "-USR1" "-x" "layout-switcher"; }
-Mod+Ctrl+Shift+X { spawn "pkill" "-USR2" "-x" "layout-switcher"; }
+Mod+Shift+X repeat=false { spawn "layout-switcher" "--selection"; }
+Mod+Ctrl+Shift+X repeat=false { spawn "layout-switcher" "--collapse"; }
+Mod+Shift+W repeat=false { spawn "layout-switcher" "--word"; }
+Mod+Shift+L repeat=false { spawn "layout-switcher" "--line"; }
+Mod+Shift+V repeat=false { spawn "layout-switcher" "--clipboard"; }
+Mod+Shift+Z repeat=false { spawn "layout-switcher" "--undo"; }
 ```
 
 - **Mod+Shift+X** исправляет выделенный текст.
 - **Mod+Ctrl+Shift+X** заодно заменяет несколько переносов строки подряд одним. Это удобно для текста из PDF.
+- **Mod+Shift+W** исправляет слово перед курсором. Набери `ghbdtn` и нажми сочетание, не выделяя слово. Получится `привет`.
+- **Mod+Shift+L** исправляет текущую строку. Её границы зависят от того, как редактор обрабатывает Home и Shift+End. Строки с табуляцией или переносами демон пропускает.
+- **Mod+Shift+V** исправляет обычный текст в буфере обмена. В окне ничего не меняется, раскладка остаётся прежней. Отменить замену в буфере нельзя.
+- **Mod+Shift+Z** отменяет последнее исправление и возвращает прежнюю раскладку, если демон её переключил. Оставь курсор сразу после исправленного текста.
+
+Команда `layout-switcher --status` покажет PID и версию демона, композитор, список раскладок, активную раскладку и доступность отмены. Все сочетания выше обращаются к демону текущего дисплея. Старые сочетания с USR1 и USR2 тоже работают.
+
+Исправление слова, строки и отмена работают в niri, Sway и Hyprland, если демон видит активное окно. В знакомых ему терминалах команды отключены. Редактор должен поддерживать Ctrl+Shift+Left и передавать выделение в Wayland. Границы слова определяет сам редактор.
+
+Демон помнит одно исправление в течение 30 секунд и ничего не записывает на диск. Отменить можно замену в одной строке до 256 символов без табуляции. Перед отменой демон сверяет окно и текст перед курсором. При смене окна, перезагрузке настроек или попытке отмены он забывает исправление. Пока запись хранится в памяти, демон получает события смены фокуса от композитора. При разрыве соединения он забывает исправление.
+
+Ошибки всегда попадают в журнал. Чтобы ещё и получать уведомления, установи `notify-send` и задай `notify_errors = true` в разделе `[system]`.
 
 Если ничего не происходит, посмотри журнал службы командой `journalctl --user -u layout-switcher -n 30`. По умолчанию демон пропускает слова короче трёх букв, если в них нет букв-маркеров.
 
@@ -200,6 +237,7 @@ layouts = ["en", "ru"]
 backend = "auto"
 sync_layouts = true
 switch_after_replace = true
+notify_errors = false
 exclude_apps = []
 terminal_apps = []
 terminal_paste = "ctrl-shift-v"
@@ -250,10 +288,14 @@ clipboard_delay_ms = 150
 
 ### Вставка через буфер обмена
 
-Чтобы вставлять текст через Ctrl+V, задай `paste = true`. В знакомых демону терминалах он использует Ctrl+Shift+V и всегда вставляет текст с табуляцией или переносами строк через буфер. В niri, Sway и Hyprland перед вводом демон проверяет, какое окно в фокусе. Для вставки в буфере должен быть только обычный текст UTF-8. Перед вставкой и перед восстановлением прежнего текста демон проверяет содержимое буфера. Между проверкой и записью другое приложение всё ещё может изменить буфер.
+Приложения в XWayland иногда печатают цифры вместо букв. В niri с xwayland-satellite, Sway и Hyprland демон распознаёт такие окна и вставляет текст через буфер. В приложениях Wayland по умолчанию остаётся прямой ввод.
 
-`clipboard_delay_ms` задаёт задержку перед каждым из этих действий от 0 до 2000 мс. `max_selection_bytes` ограничивает размер выделения и сохраняемого текста из буфера. На чтение отводится две секунды, на передачу текста в `wtype` или `wl-copy` — десять.
+Чтобы вставлять текст через Ctrl+V, задай `paste = true`. В знакомых демону терминалах он использует Ctrl+Shift+V и всегда вставляет текст с табуляцией или переносами строк через буфер. В niri, Sway и Hyprland перед вводом демон проверяет, какое окно в фокусе. Демон работает с пустым буфером и восстанавливает обычный текст UTF-8. Если картинка доступна в нескольких форматах, демон сохраняет в памяти PNG до 64 МиБ и возвращает его в буфер в этом формате. После вставки демон восстанавливает HTML, RTF и их текстовые версии, если вместе они помещаются в `max_selection_bytes`. Если PNG недоступен или в буфере есть неподдерживаемые форматы, демон пропустит замену. Перед вставкой и перед восстановлением прежнего текста демон проверяет содержимое буфера. Между проверкой и записью другое приложение всё ещё может изменить буфер.
+
+`clipboard_delay_ms` задаёт задержку перед вставкой от 0 до 2000 мс. `max_selection_bytes` ограничивает размер выделения и сохраняемого текста из буфера. В XWayland демон восстанавливает буфер через 45 мс после передачи UTF8_STRING. На ожидание передачи он отводит до трёх секунд. На чтение отводится две секунды, на передачу текста в `wtype` или `wl-copy` — десять.
 
 ### Интеграционные тесты
 
-Собери программу командой `cargo build --release --locked`. Запусти `python tests/wayland.py target/release/layout-switcher sway` или замени `sway` на `niri`. Тест запускает Cage без физического дисплея, проверяет текст и раскладку в GTK, затем перезапускает вложенный композитор. Путь к IPC остаётся прежним благодаря символьной ссылке. Для длинного прогона добавь `--count 2000`. Понадобятся Cage, выбранный композитор, Python 3.10 или новее, PyGObject, GTK 4, dbus-run-session и wtype. Во время теста доступ к wtype есть только у стенда.
+Собери программу командой `cargo build --release --locked`. Запусти `python tests/wayland.py target/release/layout-switcher sway` или замени `sway` на `niri`. Тест запускает Cage без физического дисплея, проверяет текст и раскладку в GTK, затем перезапускает вложенный композитор. Путь к IPC остаётся прежним благодаря символьной ссылке. Для длинного прогона добавь `--count 2000`. Понадобятся Cage, выбранный композитор, Python 3.10 или новее, PyGObject, GTK 4, dbus-run-session, wl-clipboard и wtype. Во время теста доступ к wtype есть только у стенда.
+
+Команда `python tests/wayland.py target/release/layout-switcher xwayland` проверяет замену текста в Electron под niri с пустым буфером, текстом и картинкой PNG. Дополнительно нужны xwayland-satellite, Xwayland, Electron и wl-clipboard.

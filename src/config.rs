@@ -69,6 +69,7 @@ impl Backend {
 #[serde(default, deny_unknown_fields)]
 pub struct System {
     pub backend: Backend,
+    pub notify_errors: bool,
     pub exclude_apps: Vec<String>,
     pub terminal_apps: Vec<String>,
     pub terminal_paste: Shortcut,
@@ -80,6 +81,7 @@ impl Default for System {
     fn default() -> Self {
         Self {
             backend: Backend::Auto,
+            notify_errors: false,
             exclude_apps: vec![],
             terminal_apps: vec![],
             terminal_paste: Shortcut::CtrlShiftV,

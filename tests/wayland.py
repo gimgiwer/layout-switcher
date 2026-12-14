@@ -1,6 +1,7 @@
 """Exercise the built daemon against an isolated Cage and a nested compositor."""
 
 import argparse
+import base64
 import json
 import os
 import signal
@@ -78,6 +79,58 @@ def session(binary, backend, count):
             raise RuntimeError(f"{backend} did not complete both sessions")
 
 
+def xwayland(client, pid):
+    display = 100 + os.getpid() % 60000
+    env = dict(client, DISPLAY=f":{display}")
+    with running(["xwayland-satellite", env["DISPLAY"]], client) as bridge:
+        wait_for(lambda: Path(f"/tmp/.X11-unix/X{display}").is_socket())
+        if bridge.poll() is not None:
+            raise RuntimeError("XWayland bridge exited")
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        for saved in (png, "saved", None):
+            if isinstance(saved, bytes):
+                sp.run(
+                    ["wl-copy", "--type", "image/png"],
+                    input=png,
+                    env=env,
+                    check=True,
+                    timeout=3,
+                )
+            else:
+                sp.run(["wl-copy", saved or "--clear"], env=env, check=True, timeout=3)
+            sp.run(
+                [
+                    "electron",
+                    "--disable-gpu",
+                    "--ozone-platform=x11",
+                    SCRIPT.parent / "fixtures/xwayland.cjs",
+                    str(pid),
+                ],
+                env=env,
+                check=True,
+                timeout=10,
+            )
+            if isinstance(saved, bytes):
+                restored = sp.check_output(
+                    ["wl-paste", "--no-newline", "--type", "image/png"],
+                    env=env,
+                    timeout=3,
+                )
+                if restored != png:
+                    raise AssertionError("clipboard image changed")
+                continue
+            result = sp.run(
+                ["wl-paste", "-n"], env=env, check=False, capture_output=True, timeout=3
+            )
+            if saved is None:
+                if result.returncode == 0 or result.stdout:
+                    raise AssertionError("clipboard should be empty")
+            elif result.returncode or result.stdout != saved.encode():
+                raise AssertionError("clipboard was not restored")
+
+
 def nested(backend, binary, count):
     root = Path.home()
     parent = os.environ.copy()
@@ -88,7 +141,10 @@ def nested(backend, binary, count):
     if backend == "sway":
         import shutil
 
-        (root / "tools/swaymsg").symlink_to(shutil.which("swaymsg"))
+        swaymsg = shutil.which("swaymsg")
+        if swaymsg is None:
+            raise FileNotFoundError("swaymsg is required for the Sway test")
+        (root / "tools/swaymsg").symlink_to(swaymsg)
     command = (
         ["sway", "-c", root / "sway.conf"]
         if backend == "sway"
@@ -99,7 +155,7 @@ def nested(backend, binary, count):
         running([binary], daemon_env) as daemon,
     ):
         time.sleep(0.25)
-        for size in (count, 2):
+        for size in (count,) if backend == "xwayland" else (count, 2):
             with running(command, dict(parent, WLR_BACKENDS="wayland")) as compositor:
                 sock = (
                     root / f"sway-ipc.{os.getuid()}.{compositor.pid}.sock"
@@ -112,6 +168,9 @@ def nested(backend, binary, count):
                     )
                 )
                 (root / "ipc").symlink_to(sock)
+                if backend == "xwayland":
+                    xwayland(client, daemon.pid)
+                    break
                 sp.run(
                     [
                         sys.executable,
@@ -131,10 +190,15 @@ def nested(backend, binary, count):
 
 
 def entry(backend, pid, count):
+    from importlib import import_module
+
     import gi
 
     gi.require_version("Gtk", "4.0")
-    from gi.repository import GLib, Gtk
+    gi.require_version("Gdk", "4.0")
+    Gdk = import_module("gi.repository.Gdk")
+    GLib = import_module("gi.repository.GLib")
+    Gtk = import_module("gi.repository.Gtk")
 
     window = Gtk.Window()
     field = Gtk.Entry()
@@ -196,6 +260,157 @@ def entry(backend, pid, count):
                 baseline = (fds, rss)
             if baseline and (fds > baseline[0] or rss > baseline[1] + 4096):
                 raise AssertionError("resource growth after warm-up")
+
+    def request(action, success=True):
+        with sp.Popen([proc / "exe", action]) as client:
+            deadline = time.monotonic() + 4
+            while client.poll() is None and time.monotonic() < deadline:
+                tick(0.01)
+            if client.poll() is None:
+                client.kill()
+                raise TimeoutError(action)
+            if client.returncode != (0 if success else 1):
+                raise AssertionError(
+                    (
+                        action,
+                        client.returncode,
+                        field.get_text(),
+                        field.get_selection_bounds(),
+                    )
+                )
+        tick(0.08)
+
+    def expect(text):
+        if field.get_text() != text:
+            raise AssertionError((field.get_text(), text))
+
+    def status(undo):
+        output = sp.check_output([proc / "exe", "--status"], timeout=3, text=True)
+        for key in (
+            "Daemon: running",
+            f"Backend: {backend}",
+            "Layouts: en, ru, de",
+            f"Undo: {undo}",
+        ):
+            if key not in output:
+                raise AssertionError(output)
+        if "ghbdtn" in output or "привет" in output:
+            raise AssertionError("status leaked selected text")
+
+    field.set_text("ghbdtn rjn")
+    field.set_position(3)
+    tick(0.08)
+    request("--line")
+    expect("привет кот")
+    status("yes")
+    request("--undo")
+    expect("ghbdtn rjn")
+    status("no")
+
+    for action in ("--selection", "--collapse"):
+        field.set_text("ghbdtn")
+        field.select_region(0, -1)
+        tick(0.08)
+        request(action)
+        expect("привет")
+        request("--undo")
+        expect("ghbdtn")
+
+    sp.run(["wl-copy", "ghbdtn"], check=True, timeout=3)
+    field.set_text("untouched")
+    tick(0.08)
+    before = current()
+    request("--clipboard")
+    expect("untouched")
+    if (
+        current() != before
+        or sp.check_output(["wl-paste", "-n"], timeout=3).decode() != "привет"
+    ):
+        raise AssertionError(
+            "clipboard conversion changed layout or produced wrong text"
+        )
+
+    for suffix in ("", " ", "! "):
+        original = "prefix ghbdtn" + suffix
+        field.set_text(original)
+        field.set_position(-1)
+        tick(0.08)
+        before = current()
+        request("--word")
+        expect("prefix привет" + suffix)
+        wait_for(lambda: current() == 1)
+        request("--undo")
+        expect(original)
+        wait_for(lambda before=before: current() == before)
+        request("--undo", False)
+        expect(original)
+
+    field.set_text("ghbdtn rjn")
+    field.select_region(0, -1)
+    tick(0.08)
+    os.kill(pid, signal.SIGUSR1)
+    tick(2, "привет кот")
+    expect("привет кот")
+    request("--undo")
+    expect("ghbdtn rjn")
+
+    field.set_text("ghbdtn")
+    field.set_position(-1)
+    tick(0.08)
+    request("--word")
+    expect("привет")
+    field.set_text("changed")
+    field.set_position(-1)
+    tick(0.08)
+    request("--undo", False)
+    expect("changed")
+    if field.get_selection_bounds():
+        raise AssertionError("failed undo left text selected")
+
+    field.set_text("ghbdtn")
+    field.set_position(-1)
+    tick(0.08)
+    request("--word")
+    expect("привет")
+    other = Gtk.Window()
+    other.present()
+    tick(0.11)
+    if window.is_active():
+        raise AssertionError("second window did not take focus")
+    other.destroy()
+    window.present()
+    tick(0.11)
+    if not window.is_active():
+        raise AssertionError("original window did not regain focus")
+    status("no")
+    request("--undo", False)
+    expect("привет")
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "layout-switcher/config.toml"
+    original = config.read_text()
+    config.write_text("[tuning]\npaste=true\n")
+    try:
+        formats = {
+            "text/plain;charset=utf-8": b"saved",
+            "text/html": b"<b>saved</b>",
+            "text/rtf": rb"{\rtf1 saved}",
+        }
+        providers = [
+            Gdk.ContentProvider.new_for_bytes(ty, GLib.Bytes.new(data))
+            for ty, data in formats.items()
+        ]
+        field.get_clipboard().set_content(Gdk.ContentProvider.new_union(providers))
+        field.set_text("ghbdtn")
+        field.select_region(0, -1)
+        tick(0.1)
+        request("--clipboard", False)
+        request("--selection")
+        expect("привет")
+        for ty, data in formats.items():
+            restored = sp.check_output(["wl-paste", "-n", "-t", ty], timeout=3)
+            if restored != data:
+                raise AssertionError((ty, restored))
+    finally:
+        config.write_text(original)
     window.destroy()
 
 
@@ -207,7 +422,7 @@ def main():
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("binary", type=Path)
-        parser.add_argument("backend", choices=["sway", "niri"])
+        parser.add_argument("backend", choices=["sway", "niri", "xwayland"])
         parser.add_argument("--count", type=int, default=12)
         args = parser.parse_args()
         if args.count < 2:

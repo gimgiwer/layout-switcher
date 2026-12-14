@@ -1095,3 +1095,79 @@ fn help_describes_offline_commands() {
         assert!(help.contains(option));
     }
 }
+
+#[test]
+fn word_and_undo_refuse_terminal_input() {
+    let daemon = Daemon::ready(|dir| {
+        fs::create_dir(dir.join("runtime")).unwrap();
+        fs::write(dir.join("config.toml"), "[system]\nbackend='sway'").unwrap();
+    });
+    let tool = daemon.dir.join("swaymsg");
+    fs::write(
+        &tool,
+        "#!/bin/sh\necho '{\"focused\":true,\"id\":2,\"app_id\":\"foot\"}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = daemon.dir.join("config/layout-switcher/runtime");
+    wait_for("daemon socket", || {
+        fs::read_dir(&runtime)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "sock"))
+    });
+    for command in ["--word", "--undo"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("WAYLAND_DISPLAY", "test")
+            .arg(command)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("no replacement made"));
+    }
+    let errors = daemon.read("errors");
+    assert!(errors.contains("non-terminal window"));
+    assert!(errors.contains("no correction"));
+    assert!(!daemon.dir.join("typed").exists());
+}
+
+#[test]
+fn daemon_commands_share_the_signal_path_and_notifications_are_opt_in() {
+    let daemon = Daemon::ready(|dir| fs::create_dir(dir.join("runtime")).unwrap());
+    let config = daemon.dir.join("config/layout-switcher");
+    let tool = daemon.dir.join("notify-send");
+    fs::write(&tool, "#!/bin/sh\nprintf '%s' \"$*\" > notice\n").unwrap();
+    fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |action: &str| {
+        Command::new(env!("CARGO_BIN_EXE_layout-switcher"))
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", config.join("runtime"))
+            .env("WAYLAND_DISPLAY", "test")
+            .arg(action)
+            .output()
+            .unwrap()
+    };
+    let status = run("--status");
+    assert!(status.status.success());
+    let report = String::from_utf8(status.stdout).unwrap();
+    assert!(report.contains(&format!("PID {}", daemon.child.id())));
+    assert!(report.contains("Backend: manual"));
+    assert!(report.contains("Undo: no"));
+    fs::write(daemon.dir.join("selection"), "ghbdtn\n\nrjn").unwrap();
+    assert!(run("--selection").status.success());
+    assert_eq!(daemon.read("typed"), "привет\n\nкот");
+    assert!(run("--collapse").status.success());
+    assert_eq!(daemon.read("typed"), "привет\nкот");
+    assert!(!run("--line").status.success());
+    assert!(!daemon.dir.join("notice").exists());
+    fs::write(config.join("config.toml"), "[system]\nnotify_errors=true").unwrap();
+    assert!(!run("--undo").status.success());
+    let notice = daemon.read("notice");
+    assert!(notice.contains("Cannot undo"));
+    assert!(!notice.contains("ghbdtn"));
+    assert!(!notice.contains("привет"));
+}

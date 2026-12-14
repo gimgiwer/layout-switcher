@@ -3,6 +3,8 @@ mod cli;
 mod commands;
 mod compositor;
 mod config;
+mod control;
+mod events;
 mod layout;
 mod native;
 mod rules;
@@ -14,12 +16,20 @@ use std::time::{Duration, Instant};
 use signal_hook::consts::{SIGHUP, SIGUSR1, SIGUSR2};
 use signal_hook::iterator::Signals;
 
+use control::Action;
+use std::io::Write;
+use std::sync::mpsc::RecvTimeoutError;
+
 use compositor::Keyboard;
 use config::Config;
 use layout::LayoutRegistry;
 
 #[derive(Default)]
 struct State {
+    watch: Option<events::Watch>,
+    focus: Option<compositor::Focus>,
+    previous_layout: Option<String>,
+    previous_text: String,
     layouts: Vec<String>,
     last_text: String,
     last_translation: String,
@@ -56,32 +66,157 @@ fn collapse_newlines(text: &str) -> String {
     out
 }
 
-fn process(collapse: bool, config: &Config, registry: &mut LayoutRegistry, state: &mut State) {
-    let focus = match compositor::Focus::query(&config.system) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("cannot verify focus: {e}");
-            return;
-        }
-    };
-    let check = || focus.check(&config.system);
-    let raw = match wayland::selection(config.tuning.max_selection_bytes) {
-        Ok(text) => text,
-        Err(e) => {
-            eprintln!("cannot read selection: {e}");
-            return;
-        }
-    };
+const HISTORY: Duration = Duration::from_secs(30);
 
-    let raw = if collapse {
-        collapse_newlines(&raw)
+impl State {
+    fn expire(&mut self) {
+        if self.last_time.is_some_and(|t| t.elapsed() >= HISTORY)
+            || self.watch.as_ref().is_some_and(events::Watch::lost)
+        {
+            *self = Self::default();
+        }
+    }
+
+    fn can_undo(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| !w.lost())
+            && self.last_time.is_some_and(|t| t.elapsed() < HISTORY)
+            && !self.previous_text.is_empty()
+            && !self.previous_text.contains(['\n', '\r', '\t'])
+            && !self.last_translation.is_empty()
+    }
+
+    fn status(&self, config: &Config, registry: &mut LayoutRegistry) -> String {
+        let backend = config.system.backend.resolve().unwrap_or("manual");
+        let keyboard = Keyboard::query(&config.system, registry).unwrap_or_else(|e| {
+            eprintln!("cannot query keyboard: {e}");
+            None
+        });
+        let layouts = keyboard
+            .as_ref()
+            .filter(|_| config.system.sync_layouts)
+            .and_then(Keyboard::layouts);
+        let names = layouts.as_ref().unwrap_or(&config.layouts).join(", ");
+        let active = keyboard
+            .as_ref()
+            .and_then(Keyboard::active)
+            .unwrap_or("unknown");
+        let undo = if self.can_undo()
+            && self
+                .focus
+                .as_ref()
+                .is_some_and(|f| f.check(&config.system).is_ok())
+        {
+            "yes"
+        } else {
+            "no"
+        };
+        let pid = std::process::id();
+        let version = env!("CARGO_PKG_VERSION");
+        format!("Daemon: running (PID {pid}, v{version})\nBackend: {backend}\nLayouts: {names}\nActive: {active}\nUndo: {undo}\n")
+    }
+
+    fn undo(&mut self, config: &Config, registry: &mut LayoutRegistry) -> Result<(), Error> {
+        let previous = std::mem::take(self);
+        if !previous.can_undo() {
+            return Err("no correction available for undo".into());
+        }
+        let focus = previous
+            .focus
+            .filter(|f| f.can_select())
+            .ok_or("no correction in this window")?;
+        let count = previous.last_translation.chars().count();
+        let check = || {
+            if previous.watch.as_ref().is_some_and(events::Watch::lost)
+                || !previous.last_time.is_some_and(|t| t.elapsed() < HISTORY)
+            {
+                return Err(std::io::Error::other("correction expired"));
+            }
+            focus.check(&config.system)
+        };
+        let selected = native::select_left(Some(count), config.tuning.max_selection_bytes, check)?;
+        if selected != previous.last_translation {
+            check()?;
+            native::collapse_selection()?;
+            return Err("text before cursor changed".into());
+        }
+        wayland::type_text(&previous.previous_text, &config.tuning, &focus, check)?;
+        if let Some(layout) = previous.previous_layout {
+            if let Err(e) = Keyboard::query(&config.system, registry).and_then(|keyboard| {
+                check()?;
+                keyboard.map_or(Ok(()), |k| k.switch(&layout))
+            }) {
+                eprintln!("could not restore keyboard layout: {e}");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn process(
+    action: Action,
+    config: &Config,
+    registry: &mut LayoutRegistry,
+    state: &mut State,
+    events: Option<&std::sync::mpsc::SyncSender<control::Request>>,
+) -> Result<(), Error> {
+    if action == Action::Undo {
+        return state.undo(config, registry);
+    }
+    let clipboard = action == Action::Clipboard;
+    let focus = if clipboard {
+        compositor::Focus::default()
     } else {
-        raw
+        compositor::Focus::query(&config.system).map_err(|e| format!("cannot verify focus: {e}"))?
     };
-
+    if !clipboard && state.focus.as_ref().is_some_and(|last| last != &focus) {
+        *state = State::default();
+    }
+    let check = || {
+        if state.watch.as_ref().is_some_and(events::Watch::lost) {
+            return Err(std::io::Error::other("focus changed"));
+        }
+        focus.check(&config.system)
+    };
+    let limit = config.tuning.max_selection_bytes;
+    let word = action == Action::Word;
+    let automatic = word || action == Action::Line;
+    let selected = if clipboard {
+        native::read(limit, false)?
+    } else if automatic {
+        if !focus.can_select() {
+            return Err("automatic selection requires a known non-terminal window".into());
+        }
+        if word {
+            native::select_left(None, limit, check)?
+        } else {
+            native::select_line(limit, check)?
+        }
+    } else {
+        wayland::selection(limit).map_err(|e| format!("cannot read selection: {e}"))?
+    };
+    let reject = |reason: &str| -> Error {
+        if automatic && check().is_ok() {
+            let _ = native::collapse_selection();
+        }
+        reason.to_owned().into()
+    };
+    if action == Action::Line && selected.contains(['\r', '\n', '\t']) {
+        return Err(reject("expected one line without tabs"));
+    }
+    let (raw, suffix) = if word {
+        let body =
+            selected.trim_end_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation());
+        if body.contains(char::is_whitespace) || selected.contains(['\r', '\n', '\t']) {
+            return Err(reject("expected one word"));
+        }
+        (body.to_owned(), &selected[body.len()..])
+    } else if action == Action::Collapse {
+        (collapse_newlines(&selected), "")
+    } else {
+        (selected.clone(), "")
+    };
     if raw.is_empty() {
-        eprintln!("selection is empty, nothing to do");
-        return;
+        return Err(reject("selection is empty, nothing to do"));
     }
 
     let keyboard = Keyboard::query(&config.system, registry).unwrap_or_else(|error| {
@@ -98,11 +233,15 @@ fn process(collapse: bool, config: &Config, registry: &mut LayoutRegistry, state
     } else {
         &targets[0]
     };
-    let is_cycle = state.layouts == *targets && state.is_cycle(&raw, Instant::now());
+    let is_cycle = !automatic
+        && !clipboard
+        && state.layouts == *targets
+        && state.is_cycle(&raw, Instant::now());
     let (source, target_idx, original) = if is_cycle {
-        let Some(source) = state.detected_source.as_ref() else {
-            return;
-        };
+        let source = state
+            .detected_source
+            .as_ref()
+            .ok_or("missing cycle source")?;
         (
             source.clone(),
             (state.current_target_index + 1) % targets.len(),
@@ -115,8 +254,7 @@ fn process(collapse: bool, config: &Config, registry: &mut LayoutRegistry, state
             config.tuning.min_letter_hits,
             keyboard.as_ref().and_then(Keyboard::active),
         ) else {
-            eprintln!("could not detect source layout, skipping");
-            return;
+            return Err(reject("could not detect source layout, skipping"));
         };
         let idx = targets
             .iter()
@@ -131,27 +269,63 @@ fn process(collapse: bool, config: &Config, registry: &mut LayoutRegistry, state
         (source, idx, raw.as_str())
     };
     let target = &targets[target_idx];
-    let Some(translated) = registry.translate_between(original, &source, target) else {
-        eprintln!("translation from {source} to {target} failed");
-        return;
+    let Some(mut translated) = registry.translate_between(original, &source, target) else {
+        return Err(format!("translation from {source} to {target} failed").into());
     };
-    if let Err(e) = wayland::type_text(&translated, &config.tuning, focus.terminal, check) {
-        eprintln!("could not type translation: {e}");
-        return;
+    translated.push_str(suffix);
+    if clipboard {
+        native::replace_clipboard(&selected, translated, limit)?;
+        return Ok(());
     }
-    if let Some(keyboard) = keyboard.filter(|_| config.system.switch_after_replace) {
-        if let Err(e) = check().and_then(|_| keyboard.switch(target)) {
-            eprintln!("could not switch to {target}: {e}");
+    let watch = if focus.can_select() && state.watch.is_none() {
+        match (events, config.system.backend.resolve(), focus.id.as_ref()) {
+            (Some(tx), Some(backend), Some(id)) => {
+                events::Watch::start(backend, id.clone(), tx.clone())
+                    .map_err(|e| {
+                        eprintln!("undo unavailable: cannot subscribe to focus events: {e}")
+                    })
+                    .ok()
+            }
+            _ => None,
         }
+    } else {
+        None
+    };
+    let input_check = || {
+        if watch.as_ref().is_some_and(events::Watch::lost) {
+            return Err(std::io::Error::other("focus changed"));
+        }
+        check()
+    };
+    if let Err(e) = wayland::type_text(&translated, &config.tuning, &focus, input_check) {
+        return Err(format!("could not type translation: {e}").into());
+    }
+    state.previous_layout = None;
+    if let Some(keyboard) = keyboard.filter(|_| config.system.switch_after_replace) {
+        if let Err(e) = input_check().and_then(|_| keyboard.switch(target)) {
+            eprintln!("could not switch to {target}: {e}");
+        } else {
+            state.previous_layout = keyboard.active().map(str::to_owned);
+        }
+    }
+    if watch.is_some() {
+        state.watch = watch;
     }
     if !is_cycle {
         state.layouts.clone_from(targets);
         state.last_text = raw;
     }
+    state.previous_text = if state.watch.is_some() && translated.chars().count() <= 256 {
+        selected
+    } else {
+        String::new()
+    };
+    state.focus = Some(focus);
     state.detected_source = Some(source);
     state.current_target_index = target_idx;
     state.last_translation = translated;
     state.last_time = Some(Instant::now());
+    Ok(())
 }
 
 type Error = Box<dyn std::error::Error>;
@@ -233,17 +407,66 @@ fn main() -> Result<(), Error> {
     let mut state = State::default();
     if once {
         config.tuning.once = true;
-        process(false, &config, &mut registry, &mut state);
-        if state.last_time.is_none() {
-            return Err("no replacement made".into());
-        }
-        return Ok(());
+        return process(Action::Selection, &config, &mut registry, &mut state, None)
+            .map_err(|e| format!("no replacement made: {e}").into());
     }
+    let (tx, requests) = std::sync::mpsc::sync_channel(4);
+    let events = tx.clone();
+    control::listen(tx.clone())?;
     let mut signals = Signals::new([SIGUSR1, SIGUSR2]).expect("can't install signal handlers");
     signals.add_signal(SIGHUP)?;
-    for sig in signals.forever() {
+    std::thread::Builder::new().spawn(move || {
+        for signal in signals.forever() {
+            let action = match signal {
+                SIGUSR1 => Action::Selection,
+                SIGUSR2 => Action::Collapse,
+                _ => Action::Reload,
+            };
+            if tx
+                .send(control::Request {
+                    action,
+                    client: None,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })?;
+    loop {
+        let request = if let Some(time) = state.last_time {
+            let remaining = HISTORY.saturating_sub(time.elapsed());
+            let next = requests.recv_timeout(remaining);
+            match next {
+                Ok(request) => request,
+                Err(RecvTimeoutError::Timeout) => {
+                    state.expire();
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            requests.recv()?
+        };
+        state.expire();
+        if request.action == Action::FocusLost {
+            continue;
+        }
+        if request.action == Action::Status {
+            if let Some(mut client) = request.client {
+                let status = state.status(&config, &mut registry);
+                client
+                    .set_write_timeout(Some(Duration::from_millis(500)))
+                    .ok();
+                let _ = client
+                    .write_all(&[1])
+                    .and_then(|_| client.write_all(status.as_bytes()));
+            }
+            continue;
+        }
+        let reload = request.action == Action::Reload;
         match std::fs::read_to_string(&path) {
-            Ok(bytes) if sig == SIGHUP || bytes != previous => match settings(&bytes, true) {
+            Ok(bytes) if reload || bytes != previous => match settings(&bytes, true) {
                 Ok(next) => {
                     (config, registry) = next;
                     state = State::default();
@@ -254,11 +477,36 @@ fn main() -> Result<(), Error> {
             Err(e) => eprintln!("cannot reload {}: {e}", path.display()),
             _ => (),
         }
-        if sig != SIGHUP {
-            process(sig == SIGUSR2, &config, &mut registry, &mut state);
+        if !reload {
+            let result = process(
+                request.action,
+                &config,
+                &mut registry,
+                &mut state,
+                Some(&events),
+            );
+            if let Err(e) = &result {
+                eprintln!("{e}");
+                if config.system.notify_errors {
+                    let message = match request.action {
+                        Action::Undo => "Cannot undo. Keep the cursor after the last correction in the same window.",
+                        Action::Clipboard => "Cannot convert the clipboard. Copy plain text and try again.",
+                        _ => "Cannot correct the text. Check the selection and keyboard layouts.",
+                    };
+                    if let Err(err) = wayland::capture(
+                        "notify-send",
+                        &["--app-name=layout-switcher", "Layout Switcher", message],
+                        1024,
+                    ) {
+                        eprintln!("notification failed: {err}");
+                    }
+                }
+            }
+            if let Some(mut client) = request.client {
+                let _ = client.write_all(&[u8::from(result.is_ok())]);
+            }
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -277,6 +525,24 @@ mod tests {
             collapse_newlines("line1\rline2\r\rline3"),
             "line1\nline2\nline3"
         );
+    }
+
+    #[test]
+    fn expired_history_forgets_both_texts_and_layout() {
+        let mut state = State {
+            last_time: Some(Instant::now() - HISTORY),
+            last_text: "ghbdtn".into(),
+            last_translation: "привет".into(),
+            previous_text: "ghbdtn".into(),
+            previous_layout: Some("en".into()),
+            ..State::default()
+        };
+        state.expire();
+        assert!(state.last_text.is_empty());
+        assert!(state.previous_text.is_empty());
+        assert!(state.last_translation.is_empty());
+        assert!(state.previous_layout.is_none());
+        assert!(state.last_time.is_none());
     }
 
     #[test]

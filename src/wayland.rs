@@ -112,25 +112,25 @@ fn clipboard(limit: usize) -> io::Result<(String, String)> {
 fn paste(
     text: &str,
     tuning: &Tuning,
-    terminal: Option<Shortcut>,
+    focus: &crate::compositor::Focus,
     check: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     let limit = tuning.max_selection_bytes;
 
     let delay = Duration::from_millis(tuning.clipboard_delay_ms);
-    let shortcut = terminal.unwrap_or(Shortcut::CtrlV);
+    let shortcut = focus.terminal.unwrap_or(Shortcut::CtrlV);
     // The clipboard owner must outlive a one-shot process.
-    match crate::native::check_paste_support() {
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => (),
+    let native_keys = match crate::native::check_paste_support() {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => false,
         Err(e) => return Err(e),
         Ok(()) if !tuning.once => {
-            match crate::native::paste(text, limit, delay, shortcut, &check) {
-                Err(e) if e.kind() == io::ErrorKind::Unsupported => (),
+            match crate::native::paste(text, limit, delay, shortcut, focus.xwayland, &check) {
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => true,
                 result => return result,
             }
         }
-        Ok(()) => (),
-    }
+        Ok(()) => true,
+    };
     let (mime, saved) = clipboard(limit)?;
     let copy = |s: &str| write("wl-copy", &["--type", &mime], s);
     copy(text)?;
@@ -147,7 +147,13 @@ fn paste(
     } else {
         command.args(["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
     }
-    let result = check().and_then(|_| run(command, READ_TIMEOUT, |_| || Ok(())));
+    let result = check().and_then(|_| {
+        if native_keys {
+            crate::native::paste_shortcut(shortcut)
+        } else {
+            run(command, READ_TIMEOUT, |_| || Ok(()))
+        }
+    });
     thread::sleep(delay);
     if unchanged() {
         if let Err(e) = copy(&saved) {
@@ -160,14 +166,15 @@ fn paste(
 pub fn type_text(
     text: &str,
     tuning: &Tuning,
-    terminal: Option<Shortcut>,
+    focus: &crate::compositor::Focus,
     check: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     check()?;
-    if tuning.paste || (terminal.is_some() && text.contains(['\r', '\n', '\t'])) {
-        return paste(text, tuning, terminal, check);
+    let terminal = focus.terminal;
+    if focus.xwayland || tuning.paste || (terminal.is_some() && text.contains(['\r', '\n', '\t'])) {
+        return paste(text, tuning, focus, check);
     }
-    match crate::native::type_text(text, None) {
+    match crate::native::type_text(text) {
         Err(e) if e.kind() == io::ErrorKind::Unsupported => (),
         result => return result,
     }
@@ -183,7 +190,7 @@ pub fn type_text(
         }
         Err(e) => {
             eprintln!("direct typing failed: {e}");
-            paste(text, tuning, terminal, check)
+            paste(text, tuning, focus, check)
         }
     }
 }

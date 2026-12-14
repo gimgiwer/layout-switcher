@@ -147,11 +147,16 @@ mod tests {
 
 #[derive(PartialEq, Default)]
 pub struct Focus {
-    id: Option<Value>,
+    pub id: Option<Value>,
+    pub xwayland: bool,
     pub terminal: Option<crate::config::Shortcut>,
 }
 
 impl Focus {
+    pub fn can_select(&self) -> bool {
+        self.id.is_some() && self.terminal.is_none()
+    }
+
     pub fn query(system: &System) -> io::Result<Self> {
         if !system.exclude_apps.is_empty()
             && (!matches!(system.backend.resolve(), Some("niri" | "sway" | "hyprland"))
@@ -164,11 +169,16 @@ impl Focus {
         if env::var_os("XDG_RUNTIME_DIR").is_none() {
             return Ok(Self::default());
         }
-        let (id, app) = match system.backend.resolve() {
+        let (id, app, xwayland) = match system.backend.resolve() {
             Some("niri") => {
                 let reply = niri(json!("FocusedWindow"))?;
                 let w = &reply["FocusedWindow"];
-                (w["id"].clone(), w["app_id"].clone())
+                // niri reports the satellite as the Wayland client for X11 windows.
+                let satellite = w["pid"]
+                    .as_u64()
+                    .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+                    .is_some_and(|exe| exe.ends_with("xwayland-satellite"));
+                (w["id"].clone(), w["app_id"].clone(), satellite)
             }
             Some("hyprland") => {
                 let w: Value = serde_json::from_str(&crate::wayland::capture(
@@ -176,7 +186,11 @@ impl Focus {
                     &["-j", "activewindow"],
                     65536,
                 )?)?;
-                (w["address"].clone(), w["class"].clone())
+                (
+                    w["address"].clone(),
+                    w["class"].clone(),
+                    w["xwayland"] == true,
+                )
             }
             Some("sway") => {
                 fn focused(w: &Value) -> Option<&Value> {
@@ -195,7 +209,13 @@ impl Focus {
                     4 << 20,
                 )?)?;
                 let w = focused(&tree).ok_or_else(|| io::Error::other("no focused window"))?;
-                (w["id"].clone(), w["app_id"].clone())
+                let x11 = w["shell"] == "xwayland" || w["window"].is_number();
+                let app = if x11 {
+                    &w["window_properties"]["class"]
+                } else {
+                    &w["app_id"]
+                };
+                (w["id"].clone(), app.clone(), x11)
             }
             _ => return Ok(Self::default()),
         };
@@ -231,6 +251,7 @@ impl Focus {
             );
         Ok(Self {
             id: Some(id),
+            xwayland,
             terminal: terminal.then_some(system.terminal_paste),
         })
     }
