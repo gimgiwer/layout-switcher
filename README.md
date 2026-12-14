@@ -8,7 +8,7 @@ Typed `ghbdtn` instead of `привет`? Select the word in an editable field a
 
 ### Install
 
-Wayfix was previously called `layout-switcher`. Until the first Wayfix release, GitHub archives still use the old names. Stop the old service before starting `wayfix`. Wayfix reads `~/.config/layout-switcher` if `~/.config/wayfix` does not exist.
+Wayfix was previously called `layout-switcher`. Archives through v2.0.0 use the old names. Stop the old service before starting `wayfix`. Wayfix reads `~/.config/layout-switcher` if `~/.config/wayfix` does not exist.
 
 Run `wayfix --doctor` in your Wayland session to check the configuration, keyboard layouts, tools and protocols. It leaves your selection and clipboard alone. Check the installed version with `wayfix --version`.
 
@@ -25,7 +25,7 @@ systemctl --user enable --now wayfix
 
 For an existing installation, restart the service after replacing the binary.
 
-On Arch Linux, you can also install the [AUR package](https://aur.archlinux.org/packages/wayfix).
+On Arch Linux, [wayfix](https://aur.archlinux.org/packages/wayfix) builds from source. [wayfix-bin](https://aur.archlinux.org/packages/wayfix-bin) installs the prebuilt release.
 
 ```sh
 paru -S wayfix
@@ -159,7 +159,7 @@ Run `python tests/wayland.py target/release/wayfix xwayland` to check text repla
 
 ### Установка
 
-Раньше Wayfix назывался `layout-switcher`. До первого релиза под новым именем в архивах GitHub остаются прежние имена файлов. Перед запуском `wayfix` останови старую службу. Если каталога `~/.config/wayfix` нет, Wayfix читает настройки из `~/.config/layout-switcher`.
+Раньше Wayfix назывался `layout-switcher`. В архивах до v2.0.0 включительно файлы носят старые имена. Перед запуском `wayfix` останови старую службу. Если каталога `~/.config/wayfix` нет, Wayfix читает настройки из `~/.config/layout-switcher`.
 
 В сеансе Wayland выполни `wayfix --doctor`. Команда проверит конфиг, раскладки, утилиты и протоколы. Выделение и буфер обмена она не читает. Узнать установленную версию можно через `wayfix --version`.
 
@@ -176,7 +176,7 @@ systemctl --user enable --now wayfix
 
 Если демон уже работал, перезапусти службу после замены файла.
 
-В Arch Linux можно установить [пакет из AUR](https://aur.archlinux.org/packages/wayfix).
+В Arch Linux пакет [wayfix](https://aur.archlinux.org/packages/wayfix) собирается из исходников. Пакет [wayfix-bin](https://aur.archlinux.org/packages/wayfix-bin) устанавливает готовую сборку.
 
 ```sh
 paru -S wayfix
