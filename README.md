@@ -153,6 +153,10 @@ Build with `cargo build --release --locked`. Run `python tests/wayland.py target
 
 Run `python tests/wayland.py target/release/wayfix xwayland` to check text replacement in Electron under niri. This test also needs xwayland-satellite, Xwayland, Electron and wl-clipboard. It checks an empty clipboard, saved text and a PNG image.
 
+### License
+
+Licensed under the GNU General Public License v3.0 or later ([LICENSE](LICENSE)). Alternative or commercial licensing terms are available upon request for portions owned by the project author. Please contact [gimgiwer](https://github.com/gimgiwer).
+
 ## Русский
 
 Набрал `ghbdtn` вместо `привет`? Выдели слово в поле ввода и нажми сочетание клавиш. Демон прочитает выделение Wayland и напечатает поверх него `привет`. В niri, Sway и Hyprland демон заодно переключит раскладку, чтобы можно было сразу продолжить писать.
@@ -303,3 +307,7 @@ clipboard_delay_ms = 150
 Собери программу командой `cargo build --release --locked`. Запусти `python tests/wayland.py target/release/wayfix sway` или замени `sway` на `niri`. Тест запускает Cage без физического дисплея, проверяет текст и раскладку в GTK, затем перезапускает вложенный композитор. Путь к IPC остаётся прежним благодаря символьной ссылке. Для длинного прогона добавь `--count 2000`. Понадобятся Cage, выбранный композитор, Python 3.10 или новее, PyGObject, GTK 4, dbus-run-session, wl-clipboard и wtype. Во время теста доступ к wtype есть только у стенда.
 
 Команда `python tests/wayland.py target/release/wayfix xwayland` проверяет замену текста в Electron под niri с пустым буфером, текстом и картинкой PNG. Дополнительно нужны xwayland-satellite, Xwayland, Electron и wl-clipboard.
+
+### Лицензия
+
+Распространяется под лицензией GNU General Public License v3.0 или более поздней версии ([LICENSE](LICENSE)). Для частей, принадлежащих автору проекта, по запросу доступны альтернативные или коммерческие условия лицензирования — свяжитесь с [gimgiwer](https://github.com/gimgiwer).
